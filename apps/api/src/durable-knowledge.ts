@@ -5,7 +5,7 @@ import { connectorValidity, sourceAuthentication, type ConnectorUse, type Creden
 import { ProductionRanker } from "@agentcontext/application";
 import { MongoRetrieval } from "@agentcontext/adapters-mongodb";
 import type { EmbeddingProvider,RerankingProvider,RetrievalDistribution } from "@agentcontext/ports";
-import { fingerprint, IamPlatform, IamState, KnowledgeRequest, MongoAuditEvents, MongoKnowledgeDocuments, MongoKnowledgeEvaluation, MongoKnowledgeSources,
+import { fingerprint, gitHubWorkspaceContentRevision, IamPlatform, IamState, KnowledgeRequest, MongoAuditEvents, MongoKnowledgeDocuments, MongoKnowledgeEvaluation, MongoKnowledgeSources,
   MongoConfluencePublicationReviews, MongoPublication, MongoRefinery, PersistenceError, type ManagedSourceFixture,
   type MongoInfrastructure, type SyntheticConfluenceReviewEntitlements } from "@agentcontext/adapters-mongodb";
 import type { AccountRepository, Clock, IdGenerator } from "@agentcontext/ports";
@@ -56,7 +56,8 @@ async function admit(runtime: MongoInfrastructure,org: string,ws: string,clock: 
         if (!memberships.some(m => m.userId === identity.user.id && m.status === "active")) missing();
         const now = clock.now().getTime();
         const actor = { organisationId: org,workspaceId: ws,principalId: identity.user.id,sessionId: identity.sessionId };
-        const request = new KnowledgeRequest(runtime,actor,clock,await state.revision(),mode!.authorityRevision,mode!.dependencyRevision,identity.deadline);
+        const request = new KnowledgeRequest(runtime,actor,clock,await state.revision(),mode!.authorityRevision,mode!.dependencyRevision,
+          identity.deadline,await gitHubWorkspaceContentRevision(tx,actor));
         // Batched application filters return decisions without individual deadlines. A request-wide
         // conservative bound also covers the independently authenticated reviewer's expiring grants.
         for (const grant of grants) if (grant.expiresAt && Date.parse(grant.expiresAt) > now) request.narrow(Date.parse(grant.expiresAt));

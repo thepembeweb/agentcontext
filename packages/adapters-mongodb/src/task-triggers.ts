@@ -2,6 +2,7 @@ import { type AuditEvent, type TriggerState, hasTaskConfirmation, taskLimits, ta
 import { confirmationIdentity } from "./task-schema";
 import type { TriggerRepository } from "@agentcontext/ports";
 import { fail } from "./errors";
+import { IamState } from "./iam-state";
 import { appendAudit } from "./records";
 import { decode, fingerprint, type Row, type Scope } from "./schema";
 import type { TransactionContext } from "./transaction";
@@ -18,9 +19,8 @@ export function sameOwner(scope: TaskOwner, value: TaskOwner) {
 }
 /** Workspace-scoped admissions can share organisation-wide quotas. Serialize their absent-row checks. */
 export async function fenceTaskCapacity(tx: TransactionContext, organisationId: string) {
-  const result = await tx.collection("iam_organisations").updateOne({ id: organisationId,singleton: "organisation",schemaVersion: 1,
-    fence: { $lt: Number.MAX_SAFE_INTEGER } },{ $inc: { fence: 1 } });
-  if (!result.modifiedCount) fail("not_found");
+  const state = new IamState(tx,organisationId);
+  await state.fence(await state.revision());
 }
 
 /** Short-lived repository view inside the same fenced transaction as the caller. */

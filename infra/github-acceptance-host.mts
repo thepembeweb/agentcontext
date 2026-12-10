@@ -9,6 +9,7 @@ import { z } from "../apps/api/node_modules/zod/index.js";
 import { canonicalJson } from "../packages/domain/src/model-gateway";
 import { githubActivationEvidence } from "../apps/credential-worker/src/github/acceptance-activation";
 import { githubDeploymentConfigurationHash as hash,githubObservedHost,type GitHubObservedHost } from "../apps/credential-worker/src/github/acceptance-deployment";
+import { gitHubCandidateLabel } from "./github-acceptance-images.mjs";
 
 const id = z.string().regex(/^[a-f0-9]{64}$/u);
 const names = z.object({ edge:id,ordinary:id,protectedWorker:id,mongo:id }).strict();
@@ -25,6 +26,9 @@ const inspectedContainer = z.object({
   Mounts:z.array(z.object({ Type:z.string(),Source:z.string(),Destination:z.string(),RW:z.boolean(),Propagation:z.string().optional() })),
   NetworkSettings:z.object({ Networks:z.record(z.object({ NetworkID:id })) })
 });
+const inspectedImage = z.object({
+  Id: z.string(),Config: z.object({ Labels: z.record(z.string()).nullable() })
+});
 const policy = z.object({
   authority:z.string().min(1),provider:z.string().min(1),
   destinations:z.array(z.string().refine(isIPv4)).max(64).refine(values=>new Set(values).size===values.length)
@@ -35,14 +39,23 @@ const run: Run = (program,...args) => execFileSync(program,args,{ encoding:"utf8
 const unavailable = (): never => { throw new Error("GitHub host deployment evidence unavailable"); };
 const bridgeName = (subject:z.output<typeof network>) => subject.Options?.["com.docker.network.bridge.name"] ?? "br-"+subject.Id.slice(0,12);
 
-export function githubFirewallRules(bridges: readonly string[],egress: string,addresses: readonly string[]) {
-  if (!bridges.includes(egress) || new Set(bridges).size !== bridges.length ||
+export function githubFirewallRules(bridges: readonly string[],egress: string,ingress: string,addresses: readonly string[]) {
+  if (egress === ingress || !bridges.includes(egress) || !bridges.includes(ingress) || new Set(bridges).size !== bridges.length ||
       !bridges.every(name => /^[a-zA-Z0-9_-]{1,15}$/u.test(name)) || !addresses.length ||
       new Set(addresses).size !== addresses.length || !addresses.every(isIPv4)) return unavailable();
   return {
     forward:"-A FORWARD -j DOCKER-USER",
-    docker:`-A DOCKER-USER -i ${egress} -j M69E_GITHUB_EGRESS`,
-    host:bridges.map(name=>`-A INPUT -i ${name} -j DROP`),
+    docker:[
+      `-A DOCKER-USER -i ${egress} -j M69E_GITHUB_EGRESS`,
+      `-A DOCKER-USER -i ${ingress} -m conntrack --ctstate RELATED,ESTABLISHED -j RETURN`,
+      `-A DOCKER-USER -i ${ingress} -j DROP`,
+      ...bridges.filter(name => name !== ingress && name !== egress)
+        .map(name => `-A DOCKER-USER -i ${name} ! -o ${name} -j DROP`)
+    ],
+    host:[
+      `-A INPUT -i ${ingress} -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT`,
+      ...bridges.map(name=>`-A INPUT -i ${name} -j DROP`)
+    ],
     egress:[...[...addresses].sort().map(address=>`-A M69E_GITHUB_EGRESS -d ${address}/32 -p tcp -m tcp --dport 443 -j RETURN`),
       "-A M69E_GITHUB_EGRESS -j DROP"]
   };
@@ -50,9 +63,10 @@ export function githubFirewallRules(bridges: readonly string[],egress: string,ad
 
 export function verifyGitHubFirewall(rules: ReturnType<typeof githubFirewallRules>,execute: Run) {
   const read = (chain:string) => execute("iptables","-w","-S",chain).split(/\r?\n/u).filter(line=>line.startsWith("-A "));
-  const inputHooks = read("INPUT").slice(0,rules.host.length).sort();
-  if (read("FORWARD")[0] !== rules.forward || read("DOCKER-USER")[0] !== rules.docker ||
-      JSON.stringify(inputHooks) !== JSON.stringify([...rules.host].sort()) ||
+  const inputHooks = read("INPUT").slice(0,rules.host.length);
+  if (read("FORWARD")[0] !== rules.forward ||
+      JSON.stringify(read("DOCKER-USER").slice(0,rules.docker.length)) !== JSON.stringify(rules.docker) ||
+      JSON.stringify(inputHooks) !== JSON.stringify(rules.host) ||
       JSON.stringify(read("M69E_GITHUB_EGRESS")) !== JSON.stringify(rules.egress)) return unavailable();
 }
 
@@ -137,6 +151,13 @@ function inspectGitHubHost(input:unknown,policyInput:unknown,mode:GitHubObserved
   const inspected = inspectedContainer.array().length(4).parse(JSON.parse(execute("docker","inspect","--type","container",...Object.values(ids))));
   const find = (value:string) => inspected.find(container=>container.Id===value) ?? unavailable();
   const edge = find(ids.edge), ordinary = find(ids.ordinary), worker = find(ids.protectedWorker), mongo = find(ids.mongo);
+  const imageIds = [edge,ordinary,worker].map(container => container.Image);
+  if (new Set(imageIds).size !== imageIds.length) return unavailable();
+  const images = inspectedImage.array().length(imageIds.length)
+    .parse(JSON.parse(execute("docker","image","inspect",...imageIds)));
+  const revisions = imageIds.map(id => images.find(image => image.Id === id)?.Config.Labels?.[gitHubCandidateLabel]);
+  const candidate = revisions[0];
+  if (!candidate || !/^[a-f0-9]{40}$/u.test(candidate) || revisions.some(revision => revision !== candidate)) return unavailable();
   const networksOf = (container:typeof edge) => Object.values(container.NetworkSettings.Networks).map(item=>item.NetworkID);
   const allNetworks = [...new Set([edge,ordinary,worker].flatMap(networksOf))];
   if (allNetworks.length !== 5) return unavailable();
@@ -152,11 +173,13 @@ function inspectGitHubHost(input:unknown,policyInput:unknown,mode:GitHubObserved
   if (!authority.Internal || !edgeOrdinary.Internal || !edgeProtected.Internal || ingress.Internal ||
       !member(authority,[ids.ordinary,ids.protectedWorker,ids.mongo]) || !member(provider,[ids.protectedWorker]) ||
       !member(edgeOrdinary,[ids.edge,ids.ordinary]) || !member(edgeProtected,[ids.edge,ids.protectedWorker]) ||
-      !member(ingress,[ids.edge]) || !networksOf(mongo).includes(authority.Id)) return unavailable();
+      !member(ingress,[ids.edge]) || !mongo.State.Running ||
+      networksOf(mongo).length !== 1 || networksOf(mongo)[0] !== authority.Id) return unavailable();
   let rules: ReturnType<typeof githubFirewallRules> | undefined;
   if (mode === "linux-filtered") {
-    if (provider.Internal) return unavailable();
-    rules = githubFirewallRules([authority,edgeOrdinary,edgeProtected,provider].map(bridgeName),bridgeName(provider),scope.destinations);
+    if (provider.Internal || Object.keys(mongo.HostConfig.PortBindings ?? {}).length) return unavailable();
+    rules = githubFirewallRules([authority,edgeOrdinary,edgeProtected,provider,ingress].map(bridgeName),
+      bridgeName(provider),bridgeName(ingress),scope.destinations);
     if (checkFirewall) verifyGitHubFirewall(rules,execute);
   } else if (!provider.Internal || scope.destinations.length) return unavailable();
 
@@ -206,9 +229,10 @@ function inspectGitHubHost(input:unknown,policyInput:unknown,mode:GitHubObserved
     return { container:item.Id,image:item.Image,uid:item.Config.User,mounts:hash(mounts) };
   };
   const host = githubObservedHost.parse({
-    mode,edge:workload("edge",edge,edgeMounts!),ordinary:workload("ordinary",ordinary,ordinaryMounts!),
+    mode,candidate,edge:workload("edge",edge,edgeMounts!),ordinary:workload("ordinary",ordinary,ordinaryMounts!),
     protectedWorker:workload("protectedWorker",worker,workerMounts!),
-    networkPolicyDigest:hash([mode,...[ingress,edgeOrdinary,edgeProtected,authority,provider].map(net=>[net.Id,net.Internal,bridgeName(net)]),rules ?? null])
+    networkPolicyDigest:hash([mode,mongo.Id,mongo.Image,
+      ...[ingress,edgeOrdinary,edgeProtected,authority,provider].map(net=>[net.Id,net.Internal,bridgeName(net)]),rules ?? null])
   });
   return { host,rules };
 }

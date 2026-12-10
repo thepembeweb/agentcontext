@@ -7,6 +7,7 @@ import { verifyFoundation } from "./migrations";
 import { MongoAuditEvents, MongoResourceGroups, WriteBoundary, type Authority } from "./records";
 export { MongoSuspensionRecovery, type SuspensionClaim } from "./suspension-recovery";
 export { verifyGitHubAcceptanceDatabaseRoles } from "./github-acceptance-roles";
+export { gitHubWorkspaceContentRevision } from "./github-iam-fence";
 export { MongoInfrastructure, settings } from "./connection";
 export { PersistenceError } from "./errors";
 export { MongoExecutionOutbox } from "./outbox";
@@ -18,7 +19,7 @@ export { MongoTriggers, reconcileTaskSchedules, type TaskOwner } from "./task-tr
 export { applyMigrations, migrationStatus, verifyFoundation, verifyIndexes, validateRecords } from "./migrations";
 export type { MongoSettings, Diagnostic } from "./connection";
 export type { Authority } from "./records";
-export { advanceWorkspaceRevision } from "./records";
+export { advanceWorkspaceRevision, lockWorkspaceMode } from "./records";
 export type { Attribution, Reviewed, Scope } from "./schema";
 export { attribution as attributionSchema, revision as revisionSchema } from "./schema";
 export { IamState, bootstrapIdentity } from "./iam-state";

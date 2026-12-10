@@ -765,8 +765,9 @@ export class MongoExecutionTools implements DurableToolEffects {
     return { active: resolved,attempt,pin };
   }
   async verifyGitHubResult(u: ExecutionUnit,receipt: ToolAttemptReceipt) {
-    const admitted = await readInvocation(u,receipt.invocationId), r = admitted?.record, attempt = r?.attempts.at(-1);
-    if (!admitted || !r || !attempt || !this.githubResult || !protectedGitHubRead(r.tool) || r.status !== "succeeded" ||
+    const admitted = await readInvocation(u,receipt.invocationId), r = admitted?.record;
+    const attempt = r?.attempts.find(candidate => candidate.attemptId === receipt.attemptId);
+    if (!admitted || !r || !attempt || !this.githubResult || !protectedGitHubRead(r.tool) ||
       !sameToolAttemptReceipt(attempt,receipt) || attempt.evidence?.effect !== "completed") fail("not_found");
     const { publicKey } = this.githubResult.evidenceKeys;
     return this.guarded(u,r,"result",async (required,policyUntil) => {

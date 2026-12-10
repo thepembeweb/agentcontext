@@ -1,4 +1,4 @@
-import { IamState, PersistenceError, type CredentialPermission } from "@agentcontext/adapters-mongodb";
+import { IamState, lockWorkspaceMode, PersistenceError, type CredentialPermission } from "@agentcontext/adapters-mongodb";
 import { evaluateOrganisationPermission, evaluateScopedPermission } from "@agentcontext/application";
 import type { Organisation, Permission, User } from "@agentcontext/domain";
 import type { Clock } from "@agentcontext/ports";
@@ -48,9 +48,8 @@ export function credentialPermission(clock: Clock): CredentialPermission {
       check("connector:read",{ ...context,user: owner.user,membership: ownerMembership });
     }
     await state.fence(await state.revision());
-    const fenced = await tx.collection("workspace_modes").updateOne({ organisationId: actor.organisationId,workspaceId: actor.workspaceId,
-      status: "active",fence: { $lt: Number.MAX_SAFE_INTEGER } },{ $inc: { fence: 1 } });
-    if (!fenced.modifiedCount) throw new PersistenceError("not_found");
+    const fenced = await lockWorkspaceMode(tx,actor,{ status: "active" });
+    if (!fenced) throw new PersistenceError("not_found");
     return deadline;
   }
   return { canManageOrganisation: canManageAwsSetup,fence,fenceTask };
