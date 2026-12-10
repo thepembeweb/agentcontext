@@ -5,7 +5,7 @@ import {
   ApiError, atlassianFixtureConsentPath, atlassianManagementBodyLimit, atlassianManagementContract, atlassianManagementPath,
   type ApiErrorType, type AtlassianManagementCommand, type AtlassianManagementOutcome
 } from "@agentcontext/contracts";
-import { atlassianOpaqueState } from "@agentcontext/contracts/atlassian-onboarding";
+import { atlassianOpaqueState, type AtlassianOAuthProfile } from "@agentcontext/contracts/atlassian-onboarding";
 import { SecretFailure } from "@agentcontext/credential-management";
 import type { IdGenerator } from "@agentcontext/ports";
 import type { z } from "zod";
@@ -28,8 +28,15 @@ function checked<T extends z.ZodTypeAny>(schema: T, value: unknown): z.output<T>
   return result.data;
 }
 
-async function operate(api: Management, command: AtlassianManagementCommand): Promise<AtlassianManagementOutcome> {
+async function operate(api: Management, command: AtlassianManagementCommand, signal?: AbortSignal): Promise<AtlassianManagementOutcome> {
   switch (command.operation) {
+    case "prepare-jira-task":
+    case "request-jira-task-approval":
+    case "inspect-jira-task":
+    case "resolve-jira-task-approval":
+    case "dispatch-jira-task":
+      if (!api.jiraTask) throw new Rejection(503, "INTERNAL", "Foreground Jira Tasks are unavailable");
+      return { kind: "jira-task", result: await api.jiraTask(command, signal) };
     case "create": return { kind: "setup", setup: await api.create({ operationId: command.operationId, profile: command.profile }) };
     case "continue-callback": return { kind: "setup", setup: await api.continueCallback({ handle: command.handle }) };
     case "discover-sites": {
@@ -115,12 +122,15 @@ function sessionCookie(request: IncomingMessage) {
 }
 
 export function createAtlassianManagementHandler(input: {
-  organisationId: string; ids: IdGenerator; workload: Workload; fixtureAuthorizationCode: string
+  organisationId: string; ids: IdGenerator; workload: Workload; fixtureAuthorizationCode: string | ((profile: AtlassianOAuthProfile) => string)
 }) {
   const { workload } = input;
   if (!workload.browser) throw new Error("Atlassian browser management requires a deterministic credential fixture");
   const browser = workload.browser, callback = new URL(browser.redirectUri);
-  if (!/^[A-Za-z0-9_-]{1,128}$/u.test(input.fixtureAuthorizationCode) || callback.pathname === atlassianFixtureConsentPath) {
+  const fixtureCode = input.fixtureAuthorizationCode;
+  const codeValid = (value: string) => /^[A-Za-z0-9_-]{1,128}$/u.test(value);
+  const pendingConsent = new Map<string, { profile: AtlassianOAuthProfile; expiresAt: number }>();
+  if ((typeof fixtureCode === "string" && !codeValid(fixtureCode)) || callback.pathname === atlassianFixtureConsentPath) {
     throw new Error("Invalid deterministic Atlassian consent configuration");
   }
 
@@ -162,7 +172,15 @@ export function createAtlassianManagementHandler(input: {
         return;
       }
       if (decision === "allow" || decision === "decline") {
-        const result = decision === "allow" ? { code: input.fixtureAuthorizationCode } : { error: "access_denied" };
+        const pending = pendingConsent.get(state.data);
+        if (typeof fixtureCode !== "string" && (!pending || pending.expiresAt <= browser.now())) {
+          reply.writeHead(303, { location: callback.origin + "/#atlassian-return-error" }).end();
+          return;
+        }
+        pendingConsent.delete(state.data);
+        const code = typeof fixtureCode === "string" ? fixtureCode : fixtureCode(pending!.profile);
+        if (!codeValid(code)) { reply.writeHead(503).end(); return; }
+        const result = decision === "allow" ? { code } : { error: "access_denied" };
         await redirectCallback(reply, new URLSearchParams({ state: state.data, ...result }).toString());
         return;
       }
@@ -210,9 +228,19 @@ export function createAtlassianManagementHandler(input: {
         });
         const command = checked(contract.operateAtlassianSetup.body, body);
         const api = await workload.authenticate(input.organisationId, params.id, proof.data);
-        const data = await operate(api, command);
+        const cancellation = new AbortController();
+        reply.once("close", () => cancellation.abort());
+        const data = await operate(api, command, cancellation.signal);
         if (data.kind === "authorization" && data.result.authorizationUrl) {
           const state = checked(atlassianOpaqueState, new URL(data.result.authorizationUrl).searchParams.get("state"));
+          if (typeof fixtureCode !== "string") {
+            const now = browser.now();
+            for (const [key, pending] of pendingConsent) if (pending.expiresAt <= now) pendingConsent.delete(key);
+            if (pendingConsent.size >= 1024 || data.result.expiresAt === null) {
+              throw new Rejection(503, "INTERNAL", "Deterministic consent is temporarily unavailable");
+            }
+            pendingConsent.set(state, { profile: data.result.setup.profile, expiresAt: data.result.expiresAt });
+          }
           const url = new URL(atlassianFixtureConsentPath, callback.origin);
           url.searchParams.set("state", state);
           data.result.authorizationUrl = url.href;
@@ -241,7 +269,7 @@ export function createAtlassianManagementHandler(input: {
 
 /** Same-origin edge target for an explicitly installed deterministic credential workload. */
 export function createAtlassianManagementHttps(input: {
-  tls: ServerOptions; organisationId: string; ids: IdGenerator; workload: Workload; fixtureAuthorizationCode: string
+  tls: ServerOptions; organisationId: string; ids: IdGenerator; workload: Workload; fixtureAuthorizationCode: string | ((profile: AtlassianOAuthProfile) => string)
 }) {
   return createServer({ ...input.tls, minVersion: "TLSv1.2", requestTimeout: 10_000, headersTimeout: 5_000, maxHeaderSize: 8192 },
     createAtlassianManagementHandler(input));

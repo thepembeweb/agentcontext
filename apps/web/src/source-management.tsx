@@ -2,7 +2,7 @@ import { useCurrentConnectorRead } from "./current-connector-read";
 import { ResourceGroupsPanel, GroupPicker } from "./resource-groups";
 import { CredentialAccess, useCredentialDisclosure, type CredentialDisclosure } from "./credential-access";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { AgentContextApiClient, AgentContextApiError } from "@agentcontext/api-client";
 import { ErrorMessage } from "./ui";
 
@@ -26,9 +26,18 @@ export function SourceManagementPanel({ client, workspace, userId, preferredEnro
   const [refreshError, setRefreshError] = useState<unknown>(null);
   const [selected, setSelected] = useState("");
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["sources", id] });
-  useEffect(() => () => {
-    void queryClient.cancelQueries({ queryKey: ["sources", id] });
-    queryClient.removeQueries({ queryKey: ["sources", id] });
+  const mountedScope = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    mountedScope.current = id;
+    return () => {
+      mountedScope.current = undefined;
+      // React replays effects while preserving observers in development.
+      queueMicrotask(() => {
+        if (mountedScope.current === id) return;
+        void queryClient.cancelQueries({ queryKey: ["sources", id] });
+        queryClient.removeQueries({ queryKey: ["sources", id] });
+      });
+    };
   }, [id, queryClient]);
   const currentWorkspace = useQuery({
     queryKey: ["sources", id, "workspace"], enabled: enabled && !blocked,

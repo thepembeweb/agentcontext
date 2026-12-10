@@ -200,6 +200,9 @@ export function independentJiraTaskAuthority(runtime: MongoInfrastructure, actor
         async u => (await assess(u, p.target, p.deadline, record, p.args)).binding, p.fence);
       return p.approval.request(p.fence, binding);
     },
+    list(input: Review) {
+      return approvals(store(input.simulationGeneration), input.target, input.deadline).list(input.executionId);
+    },
     resolve(input: Review, raw: unknown) {
       return approvals(store(input.simulationGeneration), input.target, input.deadline)
         .resolve(input.executionId, input.approvalId, ResolveApprovalDto.parse(raw));

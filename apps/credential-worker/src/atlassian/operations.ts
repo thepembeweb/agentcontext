@@ -162,6 +162,20 @@ export async function composeAtlassianOperations(settings: Configuration) {
 
   return {
     invalidate,
+    taskTarget(owner: Attribution, enrollmentId: string) {
+      return runtime.transaction("atlassian-foreground-jira-target", async tx => {
+        const active = await current(tx, owner, enrollmentId);
+        const policy = (await new IamState(tx, owner.organisationId).organisation())?.connectorPolicy;
+        const evidence = active.row.evidence?.observation;
+        const project = evidence?.product === "jira" && evidence.projects.length === 1 ? evidence.projects[0] : undefined;
+        if (active.row.data.profile !== jiraTaskCreationOAuthProfile || !project?.canCreateTask ||
+            !policy?.allowIndependentJiraTaskCreation || policy.revision === undefined) return deny();
+        const target = IndependentJiraTaskPreparationDto.shape.target.parse({ binding: active.pin,
+          profile: jiraTaskCreationOAuthProfile, projectId: project.id, configurationId: application.id,
+          organisationPolicyRevision: policy.revision });
+        return { target, projectKey: project.key };
+      });
+    },
     verificationKey: sourceSigning.verificationKey,
     async fenceConfluenceSource(tx: TransactionContext, actor: Attribution, expected: ConfluenceSourceProjection) {
       const active = await current(tx,actor,expected.binding.id);
@@ -785,6 +799,9 @@ export async function composeAtlassianOperations(settings: Configuration) {
       return {
         async requestIndependentJiraTaskApproval(raw: unknown) {
           return taskAuthority(settings.signal).request(input(IndependentJiraTaskProposalDto, raw));
+        },
+        async listIndependentJiraTaskApprovals(raw: unknown) {
+          return taskAuthority(settings.signal).list(input(IndependentJiraTaskReviewDto, raw));
         },
         async resolveIndependentJiraTaskApproval(raw: unknown, resolution: unknown) {
           return taskAuthority(settings.signal).resolve(input(IndependentJiraTaskReviewDto, raw), resolution);

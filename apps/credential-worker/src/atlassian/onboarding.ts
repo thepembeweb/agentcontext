@@ -27,6 +27,7 @@ import {
 } from "./oauth";
 import type { AtlassianCallback } from "./oauth";
 import { composeAtlassianOperations } from "./operations";
+import { createForegroundJiraTasks } from "./foreground-jira";
 import type { JiraExecutionAuthority } from "./jira-execution";
 import { AtlassianFailure, AtlassianTransport } from "./transport";
 import type { AtlassianSender, VerificationAuthority } from "./transport";
@@ -163,6 +164,9 @@ export async function composeAtlassianOnboarding(runtime: MongoInfrastructure, g
     ...(settings.jiraExecutionAuthority && { jiraExecutionAuthority: settings.jiraExecutionAuthority, jiraTaskFixture: settings.send }),
     ...(settings.confluenceExecutionAuthority && { confluenceExecutionAuthority: settings.confluenceExecutionAuthority })
   }) : undefined;
+
+  const foregroundJira = operations && settings.jiraExecutionAuthority && application.profiles.includes(jiraTaskCreationOAuthProfile)
+    ? createForegroundJiraTasks(runtime, clock, ids, settings.jiraExecutionAuthority, operations) : undefined;
 
   function invalidate(id: string, attemptId?: string) {
     operations?.invalidate(id);
@@ -413,7 +417,7 @@ export async function composeAtlassianOnboarding(runtime: MongoInfrastructure, g
         currentConfig();
         const { after } = inputOf(atlassianManagementQuery, input);
         return { ...await repo.list(actor, after, atlassianManagementPageSize), applicationId: application.applicationId, profiles: application.profiles,
-          activationAvailable: operations !== undefined };
+          activationAvailable: operations !== undefined, jiraTasksAvailable: foregroundJira !== undefined };
       },
       create(input: unknown) {
         currentConfig();
@@ -626,7 +630,7 @@ export async function composeAtlassianOnboarding(runtime: MongoInfrastructure, g
   }
 
   return {
-    browser: settings.operationalFixtures && { redirectUri: application.redirectUri, stageCallback },
+    browser: settings.operationalFixtures && { redirectUri: application.redirectUri, stageCallback, now: () => clock.now().getTime() },
     knowledge: operations && {
       verificationKey: operations.verificationKey,
       fence: operations.fenceConfluenceSource,
@@ -650,7 +654,8 @@ export async function composeAtlassianOnboarding(runtime: MongoInfrastructure, g
     async authenticate(organisationId: string, workspaceId: string, proof: z.input<typeof credentialSessionProof>) {
       currentConfig();
       const actor = await credentialActor(runtime, clock, inputOf(internalId, organisationId), inputOf(internalId, workspaceId), proof);
-      return { ...management(actor), operational: operations?.authenticate(actor) };
+      return { ...management(actor), operational: operations?.authenticate(actor),
+        jiraTask: foregroundJira && ((command: Parameters<typeof foregroundJira>[1], signal?: AbortSignal) => foregroundJira(actor, command, signal)) };
     },
     async stageCallback(organisationId: string, query: unknown) {
       return (await stageCallback(organisationId, query)).continuation;

@@ -9,6 +9,7 @@ import type { AtlassianSelection } from "@agentcontext/contracts/atlassian-verif
 import type { AtlassianReturn } from "./atlassian-return";
 import { useCurrentRead } from "./current-connector-read";
 import { Dialog, ErrorMessage } from "./ui";
+import AtlassianJiraTask from "./atlassian-jira-task";
 
 type Workspace = Awaited<ReturnType<AgentContextApiClient["listWorkspaces"]>>[number];
 type Sites = Extract<AtlassianManagementOutcome, { kind: "sites" }>["result"];
@@ -149,6 +150,9 @@ export default function AtlassianManagement({ client, workspace, returned, consu
         {after !== undefined && <button className="secondary" onClick={() => setAfter(undefined)}>First enrollments</button>}
         {page.next !== null && <button className="secondary" onClick={() => setAfter(page.next ?? undefined)}>More enrollments</button>}
       </div>}
+      {page.jiraTasksAvailable && workspace.type === "agent" && <AtlassianJiraTask pending={pending} operate={perform}
+        enrollments={page.setups.filter(setup => setup.profile === jiraTaskCreationOAuthProfile &&
+          setup.progress === "operational" && setup.management === "available")} />}
       {workspace.type === "knowledge" && confluence.some(setup => setup.progress === "operational" && setup.management === "available") &&
         <section className="card stack" aria-label="Confluence Knowledge Sources">
           <h3>Confluence Knowledge Sources</h3>
@@ -210,7 +214,7 @@ function Enrollment({ setup, initiallyOpen, activate, pending, canChange, restri
   const selectable = ["site_selection", "resource_selection", "verified_inactive"].includes(setup.progress);
   const recoverable = ["exchanging", "material_recovery_required", "site_selection", "resource_selection"].includes(setup.progress);
   type Lifecycle = Extract<AtlassianManagementCommand, { operationId: string }>;
-  type LifecycleAction = Exclude<Lifecycle["operation"], "create" | "select-site" | "select-resources">;
+  type LifecycleAction = Exclude<Lifecycle["operation"], "create" | "select-site" | "select-resources" | "prepare-jira-task">;
   const run = (operation: LifecycleAction) => operate({ operation, ...current, operationId: crypto.randomUUID() });
   async function begin() {
     setRedirectError(undefined);

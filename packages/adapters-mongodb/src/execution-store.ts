@@ -6,7 +6,7 @@ import { claimExecutionRecord, executionBudgetSnapshot, executionReplayLimit, tr
   LegalExecutionTransitions, maxExecutionLeaseMs, nextFencingToken, transitionExecutionRecord,
   type ExecutionFence, type ExecutionRecord, type ExecutionTerminalOutcome } from "@agentcontext/domain/execution";
 import type { ExecutionMutationResult } from "@agentcontext/ports/execution";
-import type { ModelJson, WorkspaceRole } from "@agentcontext/domain";
+import { isIndependentJiraTaskCreation, type ModelJson, type WorkspaceRole } from "@agentcontext/domain";
 import type { ApprovalSuspension } from "@agentcontext/domain";
 import { NativeApprovalInterruptDto, ApprovalSuspensionDto } from "@agentcontext/contracts";
 import { recoverExecution, suspendedApproval } from "./execution-recovery";
@@ -163,37 +163,41 @@ export class MongoExecutionStore {
       return result;
     });
   }
-  private async previous(tx: TransactionContext, key: string, input: ModelJson | undefined) {
+  private async previous(tx: TransactionContext, key: string, input: ModelJson | undefined, delivery: "queue" | "foreground") {
     const found = await tx.collection("exec_starts").findOne({ ...this.tenant(),principalId: this.actor.principalId,key: parse(id,key) });
     if (!found) return null;
     const receipt = decode("exec_starts",found), row = await this.row(tx,receipt.executionId);
     const proof = await this.authorized(tx,row,"observe");
     if (this.clock.now().getTime() >= proof.validUntil) fail("not_found");
-    return receipt.fingerprint === fingerprint([input !== undefined,input ?? null]) ? { existing: row.value } : "input_conflict" as const;
+    return Boolean(row.foreground) === (delivery === "foreground") && receipt.fingerprint === fingerprint([input !== undefined,input ?? null])
+      ? { existing: row.value } : "input_conflict" as const;
   }
-  findStart(key: string, input?: ModelJson) {
+  findStart(key: string, input?: ModelJson, delivery: "queue" | "foreground" = "queue") {
     const detached = structuredClone(input);
-    return this.runtime.transaction("execution-find-start",tx => this.previous(tx,key,detached));
+    return this.runtime.transaction("execution-find-start",tx => this.previous(tx,key,detached,delivery));
   }
-  async create(proposed: ExecutionRecord, key?: string, protectedInput?: ModelJson) {
+  async create(proposed: ExecutionRecord, key?: string, protectedInput?: ModelJson, delivery: "queue" | "foreground" = "queue") {
     const value = parse(ExecutionRecordDto,proposed), scope = executionScope(value), { principalId, sessionId } = this.actor;
     const input = protectedInput === undefined ? undefined : decode("exec_content",{ ...scope,schemaVersion: 1,kind: "input",epoch: 0,value: structuredClone(protectedInput) });
     if (value.organisationId !== this.actor.organisationId || value.workspaceId !== this.actor.workspaceId || value.principalId !== principalId ||
         value.simulationGeneration !== this.generation || value.revision !== 1 || value.status !== "queued" || value.cancellationRequestedAt ||
         value.startedAt || value.trigger || fingerprint(value.budget) !== fingerprint(executionBudgetSnapshot(value.effectiveLimits,[],0))) fail("invalid_input");
+    if (delivery === "foreground" && (value.compositionSnapshot.tools.length !== 1 ||
+        !isIndependentJiraTaskCreation(value.compositionSnapshot.tools[0]!.tool))) fail("invalid_input");
     return this.runtime.transaction("execution-admit",async tx => {
       // The IAM/workspace fences serialize admission, including an absent admission receipt.
       const proof = await this.authority.check(tx,this.actor,value,"admit");
       if (key !== undefined) {
-        const existing = await this.previous(tx,key,input?.value);
+        const existing = await this.previous(tx,key,input?.value,delivery);
         if (existing) return existing;
       }
       if (await tx.collection("exec_records").findOne({ executionId: value.id })) return "duplicate" as const;
       const row: ExecutionRow = { ...scope,principalId,sessionId,schemaVersion: 1,value,eventHead: 0,traceHead: 0,epoch: 0,lease: null,claimed: false,
         deadlineMs: null,firstClaimMs: null,authorityRevision: proof.revision,authorityUntil: proof.validUntil,dependencyPin: proof.dependencyPin ?? null,authorityRole: proof.role,
-        logicalTools: 0,attempts: 0,retries: 0,modelCalls: 0,hasInput: input !== undefined,suspension: null,plannedResumes: 0 };
+        logicalTools: 0,attempts: 0,retries: 0,modelCalls: 0,hasInput: input !== undefined,suspension: null,plannedResumes: 0,
+        ...(delivery === "foreground" && { foreground: true }) };
       const u = unit(tx,row,this.clock.now().getTime());
-      await insertIntent(u,"admission");
+      if (!row.foreground) await insertIntent(u,"admission");
       await u.activity("queued");
       await u.trace({ kind: "execution",state: "queued",revision: 1,workerAttempt: 0 });
       await tx.collection("exec_records").insertOne(decode("exec_records",row));
@@ -328,10 +332,18 @@ export class MongoExecutionStore {
     },fence);
   }
   acquireLease(executionId: string, workerId: string, durationMs: number, logicalId?: string, recoveryBudget?: number) {
+    return this.claimLease(executionId,workerId,durationMs,false,logicalId,recoveryBudget);
+  }
+  acquireForegroundLease(executionId: string, workerId: string, durationMs: number) {
+    return this.claimLease(executionId,workerId,durationMs,true);
+  }
+  private claimLease(executionId: string, workerId: string, durationMs: number, foreground: boolean, logicalId?: string, recoveryBudget?: number) {
     if (recoveryBudget !== undefined && (!Number.isSafeInteger(recoveryBudget) || recoveryBudget < 1 || recoveryBudget > 256)) fail("invalid_input");
     const leaseId = this.ids.next("execution-lease");
     return this.withExecution(executionId,"work",async ({ tx,scope,row,now,trace }) => {
-      if (logicalId !== undefined && (await currentIntent(tx,scope))?.logicalId !== logicalId) return { status: "obsolete" } as const;
+      if (Boolean(row.foreground) !== foreground || (logicalId !== undefined && (await currentIntent(tx,scope))?.logicalId !== logicalId)) {
+        return { status: "obsolete" } as const;
+      }
       if (!validDuration(durationMs) || !["queued","running"].includes(row.value.status) || row.value.cancellationRequestedAt ||
           row.deadlineMs !== null && now >= row.deadlineMs) return { status: "unavailable" } as const;
       if (row.lease && now < Date.parse(row.lease.expiresAt)) return { status: "busy" } as const;
@@ -435,7 +447,7 @@ export class MongoExecutionStore {
     if (eligibility !== "complete") return eligibility;
     return this.withExecution(executionId,"work",async u => {
       const { row,scope,tx,now } = u;
-      if (row.value.completedAt || row.value.cancellationRequestedAt || !["queued","running"].includes(row.value.status) ||
+      if (row.foreground || row.value.completedAt || row.value.cancellationRequestedAt || !["queued","running"].includes(row.value.status) ||
           row.lease && Date.parse(row.lease.expiresAt) > now || row.deadlineMs !== null && row.deadlineMs <= now) return "ineligible";
       if (await tx.collection("exec_models").findOne({ ...scope,settlement: null }) ||
           await tx.collection("exec_invocations").findOne({ ...scope,"value.status": { $in: ["running","outcome-unknown"] } })) return "unresolved";
@@ -457,7 +469,7 @@ export class MongoExecutionStore {
     return this.withExecution(executionId,"work",async u => {
       const r = u.row, e = r.value;
       if (e.revision !== expectedRevision) return { status: "stale" };
-      if (!["waiting-human","waiting-tool"].includes(e.status) || r.lease || e.cancellationRequestedAt) return { status: "invalid_transition" };
+      if (r.foreground || !["waiting-human","waiting-tool"].includes(e.status) || r.lease || e.cancellationRequestedAt) return { status: "invalid_transition" };
       if (r.deadlineMs === null || r.deadlineMs <= u.now) return { status: "deadline_elapsed" };
       if (e.status === "waiting-tool" && await u.tx.collection("exec_invocations").findOne({ ...u.scope,
         "value.status": { $in: ["pending","running","outcome-unknown"] } })) return { status: "invocation_unresolved" };

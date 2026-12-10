@@ -1,4 +1,6 @@
 import { z } from "zod";
+import { ApprovalSummaryDto, ResolveApprovalDto } from "./approval";
+import { IndependentJiraTaskOutcomeDto, JiraCreateInputDto, JiraTaskCreationOperationDto } from "./jira-write";
 import {
   atlassianAuthorizationStart, atlassianCallbackContinuation, atlassianOAuthProfile, atlassianPageCandidate,
   atlassianResourceDiscovery, atlassianSelectResources, atlassianSelectSite, atlassianSetupCommand,
@@ -20,10 +22,24 @@ export const atlassianManagementPage = z.object({
   setups: z.array(atlassianManagedSetup).max(atlassianManagementPageSize),
   next: atlassianSetupKey.shape.id.nullable(),
   profiles: z.array(atlassianOAuthProfile).max(atlassianOAuthProfile.options.length),
-  activationAvailable: z.boolean()
+  activationAvailable: z.boolean(),
+  jiraTasksAvailable: z.boolean().default(false)
 }).strict();
 
+const taskKey = z.object({ executionId: IndependentJiraTaskOutcomeDto.options[0].shape.executionId }).strict();
+export const atlassianJiraTaskPage = taskKey.extend({
+  preview: JiraTaskCreationOperationDto,
+  approval: ApprovalSummaryDto.nullable(),
+  outcome: IndependentJiraTaskOutcomeDto.nullable(),
+  mayReview: z.boolean(),
+  mayDispatch: z.boolean(),
+  mayRequestApproval: z.boolean()
+});
 export const atlassianManagementCommand = z.discriminatedUnion("operation", [
+  atlassianSetupCommand.extend({ operation: z.literal("prepare-jira-task"),
+    request: JiraCreateInputDto.omit({ projectKey: true }) }),
+  taskKey.extend({ operation: z.enum(["request-jira-task-approval", "inspect-jira-task", "dispatch-jira-task"]) }),
+  taskKey.extend({ operation: z.literal("resolve-jira-task-approval"), resolution: ResolveApprovalDto }),
   atlassianSetupCreate.extend({ operation: z.literal("create") }),
   atlassianCallbackContinuation.extend({ operation: z.literal("continue-callback") }),
   atlassianSetupVersion.extend({ operation: z.literal("discover-sites") }),
@@ -38,6 +54,7 @@ export const atlassianManagementCommand = z.discriminatedUnion("operation", [
 
 export const atlassianAccountCandidate = z.object({ accountId: atlassianOpaqueId, cloudId: atlassianPathId }).strict();
 export const atlassianManagementOutcome = z.discriminatedUnion("kind", [
+  z.object({ kind: z.literal("jira-task"), result: atlassianJiraTaskPage }).strict(),
   z.object({ kind: z.literal("setup"), setup: atlassianSetupStatus }).strict(),
   z.object({ kind: z.literal("authorization"), result: atlassianAuthorizationStart }).strict(),
   z.object({ kind: z.literal("sites"), result: atlassianSiteDiscovery }).strict(),

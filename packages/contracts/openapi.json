@@ -96734,6 +96734,10 @@
                         },
                         "activationAvailable": {
                           "type": "boolean"
+                        },
+                        "jiraTasksAvailable": {
+                          "default": false,
+                          "type": "boolean"
                         }
                       },
                       "required": [
@@ -97223,6 +97227,144 @@
                   {
                     "type": "object",
                     "properties": {
+                      "id": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}(?![\\s\\S])"
+                      },
+                      "setupRevision": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "accessRevision": {
+                        "type": "integer",
+                        "minimum": -9007199254740991,
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      },
+                      "operationId": {
+                        "type": "string",
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}(?![\\s\\S])"
+                      },
+                      "operation": {
+                        "type": "string",
+                        "enum": [
+                          "prepare-jira-task"
+                        ]
+                      },
+                      "request": {
+                        "type": "object",
+                        "properties": {
+                          "summary": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 120
+                          },
+                          "description": {
+                            "type": "string",
+                            "minLength": 1,
+                            "maxLength": 600
+                          }
+                        },
+                        "required": [
+                          "summary",
+                          "description"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "required": [
+                      "id",
+                      "setupRevision",
+                      "accessRevision",
+                      "operationId",
+                      "operation",
+                      "request"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "executionId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128,
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$"
+                      },
+                      "operation": {
+                        "type": "string",
+                        "enum": [
+                          "request-jira-task-approval",
+                          "inspect-jira-task",
+                          "dispatch-jira-task"
+                        ]
+                      }
+                    },
+                    "required": [
+                      "executionId",
+                      "operation"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
+                      "executionId": {
+                        "type": "string",
+                        "minLength": 1,
+                        "maxLength": 128,
+                        "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$"
+                      },
+                      "operation": {
+                        "type": "string",
+                        "enum": [
+                          "resolve-jira-task-approval"
+                        ]
+                      },
+                      "resolution": {
+                        "type": "object",
+                        "properties": {
+                          "expectedRevision": {
+                            "type": "integer",
+                            "minimum": 1,
+                            "maximum": 9007199254740991
+                          },
+                          "decision": {
+                            "type": "string",
+                            "enum": [
+                              "approved",
+                              "denied"
+                            ]
+                          },
+                          "reason": {
+                            "type": "string",
+                            "enum": [
+                              "reviewed",
+                              "insufficient-evidence",
+                              "outside-purpose"
+                            ]
+                          }
+                        },
+                        "required": [
+                          "expectedRevision",
+                          "decision",
+                          "reason"
+                        ],
+                        "additionalProperties": false
+                      }
+                    },
+                    "required": [
+                      "executionId",
+                      "operation",
+                      "resolution"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "object",
+                    "properties": {
                       "operationId": {
                         "type": "string",
                         "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}(?![\\s\\S])"
@@ -97670,6 +97812,302 @@
                         "propertyName": "kind"
                       },
                       "oneOf": [
+                        {
+                          "type": "object",
+                          "properties": {
+                            "kind": {
+                              "type": "string",
+                              "enum": [
+                                "jira-task"
+                              ]
+                            },
+                            "result": {
+                              "type": "object",
+                              "properties": {
+                                "executionId": {
+                                  "type": "string",
+                                  "minLength": 1,
+                                  "maxLength": 128,
+                                  "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$"
+                                },
+                                "preview": {
+                                  "type": "object",
+                                  "properties": {
+                                    "operation": {
+                                      "type": "string",
+                                      "enum": [
+                                        "jira-task-create"
+                                      ]
+                                    },
+                                    "cloudId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 256,
+                                      "pattern": "^[A-Za-z0-9][A-Za-z0-9_-]*$"
+                                    },
+                                    "projectKey": {
+                                      "type": "string",
+                                      "pattern": "^[A-Z][A-Z0-9]{1,15}$"
+                                    },
+                                    "body": {
+                                      "type": "object",
+                                      "properties": {
+                                        "fields": {
+                                          "type": "object",
+                                          "properties": {
+                                            "project": {
+                                              "type": "object",
+                                              "properties": {
+                                                "id": {
+                                                  "type": "string",
+                                                  "pattern": "^[1-9][0-9]{0,31}$"
+                                                }
+                                              },
+                                              "required": [
+                                                "id"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            "issuetype": {
+                                              "type": "object",
+                                              "properties": {
+                                                "id": {
+                                                  "type": "string",
+                                                  "pattern": "^[1-9][0-9]{0,31}$"
+                                                }
+                                              },
+                                              "required": [
+                                                "id"
+                                              ],
+                                              "additionalProperties": false
+                                            },
+                                            "summary": {
+                                              "type": "string",
+                                              "minLength": 1,
+                                              "maxLength": 120
+                                            },
+                                            "description": {
+                                              "type": "object",
+                                              "properties": {
+                                                "version": {
+                                                  "type": "number",
+                                                  "enum": [
+                                                    1
+                                                  ]
+                                                },
+                                                "type": {
+                                                  "type": "string",
+                                                  "enum": [
+                                                    "doc"
+                                                  ]
+                                                },
+                                                "content": {}
+                                              },
+                                              "required": [
+                                                "version",
+                                                "type",
+                                                "content"
+                                              ],
+                                              "additionalProperties": false
+                                            }
+                                          },
+                                          "required": [
+                                            "project",
+                                            "issuetype",
+                                            "summary",
+                                            "description"
+                                          ],
+                                          "additionalProperties": false
+                                        }
+                                      },
+                                      "required": [
+                                        "fields"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  },
+                                  "required": [
+                                    "operation",
+                                    "cloudId",
+                                    "projectKey",
+                                    "body"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "approval": {
+                                  "type": "object",
+                                  "properties": {
+                                    "id": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128,
+                                      "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$"
+                                    },
+                                    "revision": {
+                                      "type": "integer",
+                                      "minimum": 1,
+                                      "maximum": 9007199254740991
+                                    },
+                                    "status": {
+                                      "type": "string",
+                                      "enum": [
+                                        "pending",
+                                        "approved",
+                                        "denied",
+                                        "expired",
+                                        "invalidated",
+                                        "consumed"
+                                      ]
+                                    },
+                                    "createdAt": {
+                                      "type": "string",
+                                      "format": "date-time"
+                                    },
+                                    "expiresAt": {
+                                      "type": "string",
+                                      "format": "date-time"
+                                    }
+                                  },
+                                  "required": [
+                                    "id",
+                                    "revision",
+                                    "status",
+                                    "createdAt",
+                                    "expiresAt"
+                                  ],
+                                  "additionalProperties": false,
+                                  "nullable": true
+                                },
+                                "outcome": {
+                                  "discriminator": {
+                                    "propertyName": "status"
+                                  },
+                                  "oneOf": [
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "executionId": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 128,
+                                          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$"
+                                        },
+                                        "invocationId": {
+                                          "type": "string",
+                                          "pattern": "^[a-f0-9]{64}$"
+                                        },
+                                        "status": {
+                                          "type": "string",
+                                          "enum": [
+                                            "confirmed"
+                                          ]
+                                        },
+                                        "issue": {
+                                          "type": "object",
+                                          "properties": {
+                                            "provider": {
+                                              "type": "string",
+                                              "enum": [
+                                                "atlassian-jira"
+                                              ]
+                                            },
+                                            "projectId": {
+                                              "type": "string",
+                                              "pattern": "^[1-9][0-9]{0,31}$"
+                                            },
+                                            "issueTypeId": {
+                                              "type": "string",
+                                              "pattern": "^[1-9][0-9]{0,31}$"
+                                            },
+                                            "issueId": {
+                                              "type": "string",
+                                              "pattern": "^[1-9][0-9]{0,31}$"
+                                            },
+                                            "issueKey": {
+                                              "type": "string",
+                                              "pattern": "^[A-Z][A-Z0-9]{1,15}-[1-9][0-9]{0,15}$"
+                                            }
+                                          },
+                                          "required": [
+                                            "provider",
+                                            "projectId",
+                                            "issueTypeId",
+                                            "issueId",
+                                            "issueKey"
+                                          ],
+                                          "additionalProperties": false
+                                        }
+                                      },
+                                      "required": [
+                                        "executionId",
+                                        "invocationId",
+                                        "status",
+                                        "issue"
+                                      ],
+                                      "additionalProperties": false
+                                    },
+                                    {
+                                      "type": "object",
+                                      "properties": {
+                                        "executionId": {
+                                          "type": "string",
+                                          "minLength": 1,
+                                          "maxLength": 128,
+                                          "pattern": "^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$"
+                                        },
+                                        "invocationId": {
+                                          "type": "string",
+                                          "pattern": "^[a-f0-9]{64}$"
+                                        },
+                                        "status": {
+                                          "type": "string",
+                                          "enum": [
+                                            "in-flight",
+                                            "not-issued",
+                                            "fresh-approval-required",
+                                            "rejected",
+                                            "operator-review-required"
+                                          ]
+                                        }
+                                      },
+                                      "required": [
+                                        "executionId",
+                                        "invocationId",
+                                        "status"
+                                      ],
+                                      "additionalProperties": false
+                                    }
+                                  ],
+                                  "nullable": true
+                                },
+                                "mayReview": {
+                                  "type": "boolean"
+                                },
+                                "mayDispatch": {
+                                  "type": "boolean"
+                                },
+                                "mayRequestApproval": {
+                                  "type": "boolean"
+                                }
+                              },
+                              "required": [
+                                "executionId",
+                                "preview",
+                                "approval",
+                                "outcome",
+                                "mayReview",
+                                "mayDispatch",
+                                "mayRequestApproval"
+                              ],
+                              "additionalProperties": false
+                            }
+                          },
+                          "required": [
+                            "kind",
+                            "result"
+                          ],
+                          "additionalProperties": false
+                        },
                         {
                           "type": "object",
                           "properties": {
