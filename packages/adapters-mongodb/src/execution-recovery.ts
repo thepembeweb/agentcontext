@@ -16,6 +16,7 @@ import type { TransactionContext } from "./transaction";
 export async function recoverExecution(tx: TransactionContext,row: ExecutionRow,now: number,authority: ExecutionAuthority,actor: Attribution) {
   const e = row.value;
   if (row.principalId !== actor.principalId || row.sessionId !== actor.sessionId) fail("not_found");
+  if (row.foreground) return "ineligible" as const;
   if (e.completedAt) return "terminal" as const;
   if (row.lease && Date.parse(row.lease.expiresAt) > now) return "busy" as const;
   let pinChanged = false;

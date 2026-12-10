@@ -817,6 +817,7 @@ export async function composeAtlassianOperations(settings: Configuration) {
         prepareIndependentJiraTaskCreation: (raw: unknown, cancellation?: AbortSignal) => prepareTask(raw, cancellation, "prepare-creation"),
         checkIndependentJiraTask, createIndependentJiraTask,
         recoverIndependentJiraTask: (raw: unknown) => taskAuthority(settings.signal).outcome(input(IndependentJiraTaskMutationDto, raw)),
+        reconcileIndependentJiraTask: (raw: unknown) => taskAuthority(settings.signal).reconcile(input(IndependentJiraTaskMutationDto, raw)),
         activate, async binding(raw: unknown) { return (await load(input(atlassianSetupKey, raw).id)).pin; }, verify,
         readJira: (raw: unknown, cancellation?: AbortSignal) => runJira(raw, false, cancellation),
         retrieveJira: (raw: unknown, cancellation?: AbortSignal) => runJira(raw, true, cancellation),

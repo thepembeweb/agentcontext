@@ -98080,6 +98080,14 @@
                                   ],
                                   "nullable": true
                                 },
+                                "executionSettlement": {
+                                  "type": "string",
+                                  "enum": [
+                                    "open",
+                                    "settled",
+                                    "recovery-required"
+                                  ]
+                                },
                                 "mayReview": {
                                   "type": "boolean"
                                 },

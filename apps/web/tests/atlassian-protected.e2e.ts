@@ -34,29 +34,127 @@ async function consent(page: Page, product: "Jira" | "Confluence", profile: stri
   await discover.click();
 }
 
-async function activate(page: Page) {
-  await page.getByRole("button", { name: "Save exact resource selection" }).click();
-  await page.getByRole("button", { name: "Verify selected resources" }).click();
-  const verified = page.locator("summary").filter({ hasText: "Verified and awaiting activation" });
-  await expect(verified).toBeVisible({ timeout: 20_000 });
-  if (await verified.locator("..").getAttribute("open") === null) await verified.click();
-  await page.getByRole("button", { name: "Activate deterministic enrollment" }).click();
-  await expect(page.locator("summary").filter({ hasText: "Enrollment active" })).toBeVisible({ timeout: 20_000 });
+async function activate(page: Page, profile: string) {
+  const enrollment = page.locator("details").filter({ has: page.locator("summary").filter({ hasText: `${profile} ·` }) });
+  await enrollment.getByRole("button", { name: "Save exact resource selection" }).click();
+  await enrollment.getByRole("button", { name: "Verify selected resources" }).click();
+  await openEnrollment(page, `${profile} · Verified and awaiting activation`);
+  await enrollment.getByRole("button", { name: "Activate deterministic enrollment" }).click();
+  await expect(enrollment.locator("summary").filter({ hasText: "Enrollment active" })).toBeVisible({ timeout: 20_000 });
 }
 
-test("enrolls and withdraws an exact protected Jira project", async ({ page }, info) => {
+function managementResponse(page: Page, operation: string) {
+  return page.waitForResponse(response => response.url().endsWith("/atlassian") && response.request().method() === "POST" &&
+    response.request().postDataJSON()?.operation === operation, { timeout: 30_000 });
+}
+
+async function openEnrollment(page: Page, status: string) {
+  const summary = page.locator("summary").filter({ hasText: status });
+  await expect(summary).toBeVisible({ timeout: 20_000 });
+  if (await summary.locator("..").getAttribute("open") === null) await summary.click();
+}
+
+test("invalidates changed Jira scope, recovers retirement, and requires fresh consent", async ({ page }, info) => {
+  test.setTimeout(240_000);
   await login(page, info.project.name);
   await consent(page, "Jira", "jira", "fixture-jira-owner");
-  await page.getByRole("checkbox", { name: "Checkout delivery (CHECKOUT)" }).check();
-  await activate(page);
+  const checkout = page.getByRole("checkbox", { name: "Checkout delivery (CHECKOUT)" });
+  const store = page.getByRole("checkbox", { name: "Store operations (STORE)" });
+  await expect(page.getByRole("group", { name: "Jira project selection" }).getByRole("checkbox")).toHaveCount(2);
+  await checkout.check();
+  await page.getByRole("button", { name: "Save exact resource selection" }).click();
+  const initial = managementResponse(page, "verify");
+  await page.getByRole("button", { name: "Verify selected resources" }).click();
+  const verified = apiContract.operateAtlassianSetup.responses[200].parse(await (await initial).json()).data;
+  if (verified.kind !== "setup") throw Error("Expected a verified enrollment projection");
+  const { id, setupRevision, accessRevision } = verified.setup;
+  expect(verified.setup.progress).toBe("verified_inactive");
+  const staleActivate = { id, setupRevision, accessRevision, operation: "activate", operationId: "r01-stale-activation" };
+  const path = "/api/v1/workspaces/workspace/atlassian";
+
+  await openEnrollment(page, "Verified and awaiting activation");
+  await page.getByRole("button", { name: "Discover authorized resources" }).click();
+  await checkout.uncheck();
+  await store.check();
+  await page.getByRole("button", { name: "Save exact resource selection" }).click();
+  await expect(page.getByText("Projects 12345678901234567891", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Activate deterministic enrollment" })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Verify selected resources" })).toBeEnabled();
+  const stale = await request(page, path, staleActivate);
+  expect([403, 409]).toContain(stale.status);
+  const inactive = apiContract.listAtlassianSetups.responses[200].parse((await request(page, path)).body).data.setups.find(row => row.id === id);
+  expect(inactive).toMatchObject({ progress: "resource_selection", verifiedAt: null,
+    selection: { product: "jira", projectIds: ["12345678901234567891"] } });
+  const refused = managementResponse(page, "verify");
+  await page.getByRole("button", { name: "Verify selected resources" }).click();
+  expect((await refused).status()).toBe(403);
+  await expect(page.getByRole("alert")).toContainText("Atlassian could not verify the requested account, site or resource");
+  await expect(page.getByRole("button", { name: "Activate deterministic enrollment" })).toHaveCount(0);
+
+  await page.reload();
+  await waitForAppReady(page, info.project.name);
+  await navigate(page, "Atlassian");
+  await openEnrollment(page, "Select and verify resources");
+  await expect(page.getByText("Projects 12345678901234567891", { exact: true })).toBeVisible();
+  const recovered = managementResponse(page, "recover");
+  await page.getByRole("button", { name: "Check enrollment recovery" }).click();
+  const recovery = apiContract.operateAtlassianSetup.responses[200].parse(await (await recovered).json()).data;
+  expect(recovery).toMatchObject({ kind: "setup", setup: { progress: "resource_selection",
+    verifiedAt: null, selection: { product: "jira", projectIds: ["12345678901234567891"] } } });
+  await page.getByRole("button", { name: "Discover authorized resources" }).click();
+  await store.uncheck();
+  await checkout.check();
+  await activate(page, "Jira project reads");
   await expect(page.getByText("Projects 12345678901234567890", { exact: true })).toBeVisible();
-  await page.locator("main").screenshot({ path: info.outputPath("atlassian-jira-active.png") });
+  const active = apiContract.listAtlassianSetups.responses[200].parse((await request(page, path)).body).data.setups.find(row => row.id === id)!;
+  const retirement = managementResponse(page, "retire");
   await page.getByRole("button", { name: "Revoke enrollment" }).click();
   await page.getByRole("dialog").getByRole("button", { name: "Revoke and retire" }).click();
-  await expect(page.locator("summary").filter({ hasText: "Fresh consent required or enrollment revoked" })).toBeVisible();
-  const cleanup = page.getByRole("button", { name: "Recover retirement" });
-  if (await cleanup.isVisible()) await cleanup.click();
+  expect((await retirement).status()).toBe(409);
+
+  await page.reload();
+  await waitForAppReady(page, info.project.name);
+  await navigate(page, "Atlassian");
+  await openEnrollment(page, "Fresh consent required or enrollment revoked");
+  await expect(page.getByText("Cleanup required", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Start fresh consent" })).toHaveCount(0);
+  const oldScope = await request(page, path, { operation: "discover-resources", id,
+    setupRevision: active.setupRevision, accessRevision: active.accessRevision });
+  expect([403, 409]).toContain(oldScope.status);
+  await page.getByRole("button", { name: "Recover retirement" }).click();
   await expect(page.getByText("Cleanup scheduled", { exact: true })).toBeVisible({ timeout: 30_000 });
+  await expect(page.getByRole("button", { name: "Discover authorized resources" })).toHaveCount(0);
+  await page.getByRole("button", { name: "Start fresh consent" }).click();
+  await expect(page.getByRole("heading", { name: "Atlassian fixture consent" })).toBeVisible();
+});
+
+test("recovers an uncertain Confluence exchange only after explicit fresh consent", async ({ page }, info) => {
+  await login(page, info.project.name);
+  await navigate(page, "Atlassian");
+  const observations = async () => (await (await page.request.get("/__atlassian-browser/observations")).json()).pageProfileExchanges;
+  const before = await observations();
+  await page.getByLabel("Product and permission profile").selectOption("confluence-pages");
+  await page.getByRole("button", { name: "Start Confluence setup" }).click();
+  await page.getByRole("button", { name: "Continue to Atlassian consent" }).click();
+  await page.getByRole("button", { name: "Allow", exact: true }).click();
+  await page.getByRole("button", { name: "Continue Atlassian authorization" }).click();
+  await openEnrollment(page, "Authorization exchange outcome unknown");
+  await expect(page.getByRole("button", { name: "Find eligible sites" })).toHaveCount(0);
+  expect(await observations()).toBe(before + 1);
+
+  await page.reload();
+  await waitForAppReady(page, info.project.name);
+  await navigate(page, "Atlassian");
+  await openEnrollment(page, "Authorization exchange outcome unknown");
+  await page.getByRole("button", { name: "Refresh Atlassian status" }).click();
+  await openEnrollment(page, "Authorization exchange outcome unknown");
+  expect(await observations()).toBe(before + 1);
+
+  await page.getByRole("button", { name: "Start fresh consent" }).click();
+  await page.getByRole("button", { name: "Allow", exact: true }).click();
+  await page.getByRole("button", { name: "Continue Atlassian authorization" }).click();
+  await openEnrollment(page, "Choose an account and site");
+  expect(await observations()).toBe(before + 2);
 });
 
 const knowledgeWorkspace = "workspace-delivery";
@@ -73,7 +171,7 @@ test("creates an Independent Jira Task through exact approval and recovers an am
   await login(page, info.project.name);
   await consent(page, "Jira", "jira-task-create-v1", "fixture-jira-task-owner");
   await page.getByRole("radio", { name: "Checkout delivery (CHECKOUT)" }).check();
-  await activate(page);
+  await activate(page, "Jira project reads and governed Task creation");
   const context = await browser.newContext({ ...(baseURL && { baseURL }), ignoreHTTPSErrors: true });
   try {
     const reviewer = await context.newPage();
@@ -141,7 +239,7 @@ test("continues a protected Confluence tree through acquisition, independent pub
   await page.getByLabel("Tree root page ID").fill("page-checkout");
   await page.getByRole("button", { name: "Check exact page visibility" }).click();
   await expect(page.getByText("Page page-checkout in space space-delivery is visible at version 4.")).toBeVisible();
-  await activate(page);
+  await activate(page, "Confluence page trees");
   await page.getByRole("button", { name: "Manage sources for this enrollment" }).click();
   await page.getByLabel("Source name").fill("Checkout runbook tree");
   await page.getByLabel("Verified Confluence resource").selectOption("tree:page-checkout");

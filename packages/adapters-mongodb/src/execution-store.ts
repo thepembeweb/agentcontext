@@ -34,6 +34,18 @@ export function owns(row: ExecutionRow, fence: ExecutionFence, now: number) {
     lease.leaseId === fence.leaseId && lease.workerId === fence.workerId && lease.fencingToken === fence.fencingToken && Date.parse(lease.expiresAt) > now;
 }
 type Work<T> = (u: ExecutionUnit) => Promise<T>;
+
+async function stageExecutionResult(u: ExecutionUnit, value: ModelJson) {
+  const filter = { ...u.scope,kind: "result",epoch: u.row.epoch };
+  const result = decode("exec_content",{ ...filter,schemaVersion: 1,value });
+  const prior = await u.tx.collection("exec_content").findOne(filter);
+  if (prior) {
+    if (fingerprint(decode("exec_content",prior)) !== fingerprint(result)) fail("conflict");
+    return;
+  }
+  await u.tx.collection("exec_content").insertOne(result);
+  await u.trace({ kind: "result",stage: "staged",fence: u.row.epoch });
+}
 async function sequenced<T>(lane: Map<string,Promise<void>>,key: string,work: () => Promise<T>) {
   const result = (lane.get(key) ?? Promise.resolve()).then(work);
   const settled = result.then(() => {},() => {});
@@ -234,7 +246,7 @@ export class MongoExecutionStore {
     for (const e of page.items) {
       const item = await this.withExecution(e.id,"observe",async u => {
         const { row,now,tx,scope } = u;
-        if (row.sessionId !== this.actor.sessionId) return null;
+        if (row.foreground || row.sessionId !== this.actor.sessionId) return null;
         const status = row.value.status;
         const state = row.value.completedAt ? "terminal" : row.value.cancellationRequestedAt ? "cancellation-pending" :
           row.deadlineMs !== null && now >= row.deadlineMs ? "deadline-elapsed" : status === "waiting-human" || status === "waiting-tool" ? status :
@@ -319,18 +331,59 @@ export class MongoExecutionStore {
   stageResult(fence: ExecutionFence, value: ModelJson) {
     fence = captureFence(fence);
     const detached = structuredClone(value);
-    return this.withExecution(fence.executionId,"work",async u => {
-      const filter = { ...u.scope,kind: "result",epoch: fence.fencingToken };
-      const row = decode("exec_content",{ ...filter,schemaVersion: 1,value: detached });
-      const prior = await u.tx.collection("exec_content").findOne(filter);
-      if (prior) {
-        if (fingerprint(decode("exec_content",prior)) !== fingerprint(row)) fail("conflict");
-        return;
-      }
-      await u.tx.collection("exec_content").insertOne(row);
-      await u.trace({ kind: "result",stage: "staged",fence: fence.fencingToken });
-    },fence);
+    return this.withExecution(fence.executionId,"work",u => stageExecutionResult(u,detached),fence);
   }
+
+  private requireForegroundJiraOwner(u: ExecutionUnit) {
+    if (!u.row.foreground || u.row.principalId !== this.actor.principalId || u.row.sessionId !== this.actor.sessionId) fail("not_found");
+  }
+
+  /** Abandon only an unissued proposal. Early closure requires ownership held by its foreground preparer. */
+  abandonForegroundJiraTask(executionId: string, preparation?: { fence?: ExecutionFence; admitted?: true }) {
+    const fence = preparation?.fence && captureFence(preparation.fence);
+    return this.withExecution(executionId,"result",async u => {
+      this.requireForegroundJiraOwner(u);
+      const { row,now,tx,scope } = u;
+      if (row.value.completedAt) return "settled" as const;
+      const deadline = row.deadlineMs ?? Date.parse(row.value.createdAt)+row.value.effectiveLimits.maxDurationMs;
+      const expired = now >= deadline || !!row.lease && now >= Date.parse(row.lease.expiresAt);
+      const owned = fence ? owns(row,fence,now) : preparation?.admitted && row.epoch === 0 && row.value.status === "queued";
+      if (!expired && !owned) return "open" as const;
+      if (await tx.collection("exec_attempts").findOne({ ...scope,issuedAt: { $ne: null } })) return "open" as const;
+      return this.settleForegroundJiraTask(u,"not-issued");
+    });
+  }
+
+  /** Called under the same authorized transaction that validated the durable Jira outcome. */
+  async settleForegroundJiraTask(u: ExecutionUnit, observed: "confirmed" | "rejected" | "operator-review-required" | "not-issued") {
+    this.requireForegroundJiraOwner(u);
+    const { row,tx,scope,now } = u, current = row.value;
+    if (current.completedAt) return "settled" as const;
+    if (nextFencingToken(current.revision) === null) fail("conflict");
+    const outcome: ExecutionTerminalOutcome = current.cancellationRequestedAt || observed === "not-issued" ? { status: "cancelled" } :
+      observed === "confirmed" ? { status: "succeeded",summary: "Jira Task confirmed" } :
+      observed === "rejected" ? { status: "failed",code: "TOOL_ACCESS_DENIED",message: "Jira rejected the Task" } :
+        { status: "failed",code: "TOOL_OUTCOME_UNKNOWN",message: "Jira Task requires operator review" };
+    if (!(LegalExecutionTransitions[current.status] as readonly string[]).includes(outcome.status)) fail("conflict");
+
+    // The provider attempt already committed. Stage the safe result and its terminal revision together.
+    if (outcome.status === "succeeded") await stageExecutionResult(u,{ status: "confirmed" });
+    else await closeRunningAttempts(u);
+    const timestamp = new Date(now).toISOString();
+    row.value = parse(ExecutionRecordDto,transitionExecutionRecord(current,outcome.status,timestamp,outcome));
+    row.lease = null;
+    row.claimed = false;
+    row.suspension = null;
+    delete row.recovery;
+    await u.activity(outcome.status);
+    await u.trace({ kind: "execution",state: outcome.status,workerAttempt: current.workerAttempts,revision: row.value.revision,fence: row.epoch });
+    await appendAudit(tx,{ id: "foreground-jira-settlement-"+fingerprint(scope),organisationId: scope.organisationId,
+      workspaceId: scope.workspaceId,actorId: row.principalId,requestId: current.correlationId,timestamp,
+      resourceId: scope.executionId,resourceType: "execution",action: "execution:recover",outcome: "success",
+      metadata: { correlationId: current.correlationId,executionStatus: outcome.status } });
+    return "settled" as const;
+  }
+
   acquireLease(executionId: string, workerId: string, durationMs: number, logicalId?: string, recoveryBudget?: number) {
     return this.claimLease(executionId,workerId,durationMs,false,logicalId,recoveryBudget);
   }

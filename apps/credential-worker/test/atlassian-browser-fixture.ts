@@ -16,7 +16,7 @@ import { testSettings } from "../../../packages/adapters-mongodb/test/database";
 import { composeAtlassianOnboarding } from "../src/atlassian/onboarding";
 import { createAtlassianManagementHandler, matchesAtlassianManagementPath } from "../src/atlassian/management";
 import { clock, openFixture, testProvider } from "./fixture";
-import { browserOAuthCode, browserOAuthSecret, createAtlassianBrowserProvider } from "./atlassian-browser-provider";
+import { browserOAuthCode, browserOAuthSecret, createAtlassianBrowserProvider, recoveryProject } from "./atlassian-browser-provider";
 
 function port(name: string) {
   const value = Number(process.env[name]);
@@ -148,16 +148,30 @@ try {
       return { revision: pin.revision, validUntil: pin.validUntil, role: pin.role };
     }
   };
+  const observations = { pageProfileExchanges: 0 };
+  const transaction = f.runtime.transaction.bind(f.runtime);
+  let interruptRetirement = true;
+  f.runtime.transaction = (name, body, isolation, budget) => {
+    if (name === "atlassian-retirement-visit" && interruptRetirement) {
+      // Stop after the checked retirement request is durable, before cleanup begins.
+      interruptRetirement = false;
+      return Promise.reject(new PersistenceError("conflict"));
+    }
+    return transaction(name, body, isolation, budget);
+  };
   worker = await composeAtlassianOnboarding(f.runtime, f.runtime, clock, ids, {
     currentApplication: () => ({ id: "browser-fixture", revision: 1, applicationId: "agentcontext-browser-fixture",
-      clientId: "fixture-browser-client", redirectUri, profiles: ["jira", jiraTaskCreationOAuthProfile, "confluence-trees-v1"],
+      clientId: "fixture-browser-client", redirectUri, profiles: ["jira", jiraTaskCreationOAuthProfile, "confluence-pages", "confluence-trees-v1"],
       clientSecretReference: "fixture-browser-reference", grantRegistryDatabase: f.database }),
     readClientSecret: async reference => {
       if (reference !== "fixture-browser-reference") throw new Error("Unknown fixture app");
       return browserOAuthSecret;
     },
     entropy: () => digest("state-" + ++sequence), receiptKey: digest("receipt"),
-    send: createAtlassianBrowserProvider(redirectUri), signal: stop.signal, operationalFixtures: true, jiraExecutionAuthority,
+    send: createAtlassianBrowserProvider(redirectUri, observations, async () =>
+      !!await f.db.collection("atlassian_connector_setups").findOne({ organisationId: f.actor.organisationId,
+        "data.ownership.workspaceId": f.actor.workspaceId, "data.selection.projectIds": recoveryProject.id }, { projection: { _id: 1 } })),
+    signal: stop.signal, operationalFixtures: true, jiraExecutionAuthority,
     env: { ...process.env, SECRET_MANAGEMENT_PROVIDER: testProvider, CREDENTIAL_PROVIDER_MODE: "local-test",
       CREDENTIAL_REGION: "us-east-1", CREDENTIAL_AWS_ACCOUNT: "123456789012", CREDENTIAL_NAMESPACE: "test" }
   });
@@ -187,6 +201,8 @@ try {
     const path = raw.split("?", 1)[0]!;
     if (path === "/__atlassian-browser/ready" && request.method === "GET") {
       reply.writeHead(200, { "cache-control": "no-store" }).end("ready");
+    } else if (path === "/__atlassian-browser/observations" && request.method === "GET") {
+      reply.writeHead(200, { "content-type": "application/json", "cache-control": "no-store" }).end(JSON.stringify(observations));
     } else if (matchesAtlassianManagementPath(path) || path === callbackPath || path === atlassianFixtureConsentPath) {
       handle(request, reply);
     } else if (request.method === "GET" && /^\/api\/v1\/workspaces\/[^/]+\/(notifications|agents)$/u.test(path)) {

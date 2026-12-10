@@ -183,6 +183,30 @@ export function independentJiraTaskAuthority(runtime: MongoInfrastructure, actor
     return { invocation: invocation.value, current, validUntil };
   }
 
+  function readOutcome(input: IndependentJiraTaskMutation, reconcile: boolean) {
+    const { fence } = input.receipt, owner = store(fence.simulationGeneration);
+    const effects = new MongoExecutionTools(owner, fence, async () => deny());
+    return owner.withExecution(fence.executionId, "result", async u => {
+      const { validUntil } = await consumed(u, input, true);
+      u.fenceProtectedTool();
+      const outcome = IndependentJiraTaskOutcomeDto.parse(await effects.independentJiraTaskOutcome(u, input));
+      let executionSettlement: "open" | "settled" = "open";
+      if (reconcile) {
+        const status = outcome.status;
+        if (status === "confirmed" || status === "rejected" || status === "operator-review-required") {
+          executionSettlement = await owner.settleForegroundJiraTask(u, status);
+        } else if (status === "fresh-approval-required" || status === "not-issued" && await u.tx.collection("exec_attempts").findOne({
+          ...u.scope, "value.attemptId": input.receipt.attemptId, outcome: { $ne: null }
+        })) {
+          // An admission can be preparing to issue. Only durable evidence of non-dispatch closes it.
+          executionSettlement = await owner.settleForegroundJiraTask(u, "not-issued");
+        }
+      }
+      if (signal.aborted || now() >= validUntil) return deny();
+      return { outcome, executionSettlement };
+    });
+  }
+
   return {
     prepare(tx: TransactionContext, draft: Proposal) {
       return store(draft.fence.simulationGeneration).withProtectedToolExecution(tx, draft.fence, async u => {
@@ -244,16 +268,11 @@ export function independentJiraTaskAuthority(runtime: MongoInfrastructure, actor
         settle: (outcome: IndependentJiraTaskProviderOutcome) => effects.settleIndependentJiraTask(input, outcome)
       };
     },
-    outcome(input: IndependentJiraTaskMutation) {
-      const { fence } = input.receipt, owner = store(fence.simulationGeneration);
-      const effects = new MongoExecutionTools(owner, fence, async () => deny());
-      return owner.withExecution(fence.executionId, "result", async u => {
-        const { validUntil } = await consumed(u, input, true);
-        u.fenceProtectedTool();
-        const outcome = await effects.independentJiraTaskOutcome(u, input);
-        if (signal.aborted || now() >= validUntil) return deny();
-        return IndependentJiraTaskOutcomeDto.parse(outcome);
-      });
+    async outcome(input: IndependentJiraTaskMutation) {
+      return (await readOutcome(input, false)).outcome;
+    },
+    reconcile(input: IndependentJiraTaskMutation) {
+      return readOutcome(input, true);
     }
   };
 }

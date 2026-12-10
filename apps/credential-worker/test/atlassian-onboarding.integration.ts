@@ -2224,6 +2224,148 @@ async function admittedTask(t: TestFixture) {
   return { ...setup, request };
 }
 
+async function foregroundTaskFixture(t: TestFixture) {
+  const { binding } = await jiraTaskProposalFixture(t, { creation: true });
+  const { organisationId, workspaceId } = t.f.actor;
+  const attach = () => t.attach(t.f.runtime, t.f.runtime, { operationalFixtures: true, jiraExecutionAuthority,
+    currentApplication: () => writeApplication(t.f.database) });
+  const { api, service } = await attach();
+  const reviewer = await service.authenticate(organisationId, workspaceId, { sessionToken: "r".repeat(43), csrfToken: "c".repeat(43) });
+  const setup = (await api.list({})).setups.find(row => row.id === binding.id)!;
+  const preparation = { operation: "prepare-jira-task" as const, ...command(setup, "foreground-proposal"),
+    request: { summary: "Foreground checkout task", description: "Review the exact checkout task." } };
+  const prepare = (signal?: AbortSignal) => api.jiraTask!(preparation, signal);
+  const record = (executionId: string) => t.f.db.collection("exec_records").findOne({ executionId, foreground: true });
+  const approve = async (executionId: string) => {
+    const pending = await api.jiraTask!({ operation: "request-jira-task-approval", executionId });
+    return reviewer.jiraTask!({ operation: "resolve-jira-task-approval", executionId,
+      resolution: { expectedRevision: pending.approval!.revision, decision: "approved", reason: "reviewed" } });
+  };
+  return { api, attach, setup, preparation, prepare, record, approve };
+}
+
+it.each(["before approval", "after approval", "after worker restart"] as const)(
+  "M6.10f-R01 closes foreground expiry %s without a provider dispatch", async phase => {
+    const t = await fixture();
+    try {
+      const { api, attach, prepare, preparation, record, approve } = await foregroundTaskFixture(t);
+      const sender = vi.fn<AtlassianSender>(async () => taskCreated());
+      jiraTaskSender(t, { createTask: sender });
+      const { executionId } = await prepare();
+      const store = new MongoExecutionStore(t.f.runtime, t.f.actor, 1, jiraExecutionAuthority, t.testClock, { next: prefix => prefix + "-r01" });
+      expect(await store.acquireLease(executionId, "ordinary", 1000)).toEqual({ status: "obsolete" });
+      expect(await store.reconcileDelivery(executionId, 0, "ordinary-r01")).toBe("ineligible");
+      expect(await t.f.db.collection("exec_outbox").countDocuments({ executionId })).toBe(0);
+      if (phase === "after approval") await approve(executionId);
+      const running = phase === "after worker restart" ? (await attach()).api : api;
+      if (phase === "after worker restart") {
+        await expect(running.jiraTask!({ operation: "dispatch-jira-task", executionId })).rejects.toThrow();
+        expect(await record(executionId)).toMatchObject({ value: { status: "running" } });
+      }
+      t.advance(60_001);
+      if (phase === "after approval") {
+        await expect(running.jiraTask!({ operation: "inspect-jira-task", executionId })).resolves.toMatchObject({
+          executionSettlement: "settled", mayDispatch: false, outcome: null
+        });
+      } else await expect(running.jiraTask!({ operation: "inspect-jira-task", executionId })).rejects.toThrow();
+      expect(await record(executionId)).toMatchObject({ lease: null, value: { status: "cancelled" } });
+      await expect(running.jiraTask!(preparation)).rejects.toThrow();
+      await expect(running.jiraTask!({ operation: "dispatch-jira-task", executionId })).rejects.toThrow();
+      expect(await t.f.db.collection("exec_attempts").countDocuments({ executionId })).toBe(0);
+      expect(sender).toHaveBeenCalledTimes(0);
+    } finally { await t.f.close(); }
+  }, 55_000);
+
+it("M6.10f-R01 closes interrupted foreground preparation after durable admission", async () => {
+  const t = await fixture();
+  try {
+    const { prepare } = await foregroundTaskFixture(t);
+    const controller = new AbortController();
+    const sender = vi.fn<AtlassianSender>(async () => taskCreated());
+    jiraTaskSender(t, { createTask: sender, beforePermissions: async () => {
+      expect(await t.f.db.collection("exec_records").countDocuments({ foreground: true, "value.status": "running" })).toBe(1);
+      controller.abort();
+    } });
+    await expect(prepare(controller.signal)).rejects.toThrow();
+    expect(await t.f.db.collection("exec_records").findOne({ foreground: true })).toMatchObject({
+      lease: null, value: { status: "cancelled" }
+    });
+    expect(sender).toHaveBeenCalledTimes(0);
+  } finally { await t.f.close(); }
+}, 55_000);
+
+it.each([
+  ["confirmed with conflicting staged result", "confirmed", "succeeded"],
+  ["rejected with a revision conflict", "rejected", "failed"],
+  ["ambiguous after issue", "operator-review-required", "failed"]
+] as const)("M6.10f-R01 reconciles %s without replay after restart", async (_scenario, outcome, terminal) => {
+  const t = await fixture();
+  try {
+    const { api, attach, prepare, record, approve } = await foregroundTaskFixture(t);
+    const { executionId } = await prepare();
+    await approve(executionId);
+    const filter = { executionId, foreground: true };
+    const original = t.f.runtime.transaction.bind(t.f.runtime);
+    let originalRevision: number | undefined;
+    const guard = vi.spyOn(t.f.runtime, "transaction").mockImplementation(async (name, ...args) => {
+      const result = await original(name, ...args);
+      if (name === "execution-jira-task-custody" && outcome !== "operator-review-required") {
+        const row = (await record(executionId))!;
+        originalRevision = row.value.revision;
+        if (outcome === "confirmed") {
+          await t.f.db.collection("exec_content").insertOne({ organisationId: row.organisationId, workspaceId: row.workspaceId,
+            simulationGeneration: row.simulationGeneration, executionId, schemaVersion: 1, kind: "result", epoch: row.epoch,
+            value: { status: "fixture-conflict" } });
+        } else await t.f.db.collection("exec_records").updateOne(filter, { $set: { "value.revision": Number.MAX_SAFE_INTEGER } });
+      }
+      return result;
+    });
+    const sender = vi.fn<AtlassianSender>(async () => outcome === "confirmed" ? taskCreated() :
+      outcome === "rejected" ? Response.json({ errors: { summary: "Rejected by Jira" } }, { status: 400 }) :
+        new Response(null, { status: 503 }));
+    jiraTaskSender(t, { createTask: sender });
+    const dispatched = await api.jiraTask!({ operation: "dispatch-jira-task", executionId });
+    expect(dispatched).toMatchObject({ outcome: { status: outcome }, mayDispatch: false,
+      executionSettlement: outcome === "operator-review-required" ? "settled" : "recovery-required" });
+    guard.mockRestore();
+    if (outcome !== "operator-review-required") {
+      expect(await record(executionId)).toMatchObject({ value: { status: "running" } });
+      expect(originalRevision).toBeDefined();
+      if (outcome === "confirmed") await t.f.db.collection("exec_content").deleteOne({ executionId, kind: "result", "value.status": "fixture-conflict" });
+      else await t.f.db.collection("exec_records").updateOne(filter, { $set: { "value.revision": originalRevision } });
+    }
+    t.advance(60_001);
+    const restarted = (await attach()).api;
+    const read = { operation: "inspect-jira-task" as const, executionId };
+    for (const observed of await Promise.all([restarted.jiraTask!(read), restarted.jiraTask!(read)])) {
+      expect(observed).toMatchObject({ outcome: { status: outcome }, executionSettlement: "settled", mayDispatch: false });
+    }
+    const closed = await record(executionId);
+    expect(closed).toMatchObject({ lease: null, value: { status: terminal } });
+    await expect(restarted.jiraTask!({ operation: "dispatch-jira-task", executionId })).resolves.toMatchObject({ outcome: { status: outcome } });
+    expect((await record(executionId))?.value.revision).toBe(closed?.value.revision);
+    expect(await t.f.db.collection("exec_attempts").countDocuments({ executionId })).toBe(1);
+    expect(await t.f.db.collection("exec_evidence").countDocuments({ executionId })).toBe(outcome === "confirmed" ? 1 : 0);
+    expect(sender).toHaveBeenCalledTimes(1);
+  } finally { vi.restoreAllMocks(); await t.f.close(); }
+}, 75_000);
+
+it("M6.10f-R01 denies foreground reconciliation and dispatch after connector retirement", async () => {
+  const t = await fixture();
+  try {
+    const { api, setup, prepare, approve } = await foregroundTaskFixture(t);
+    const { executionId } = await prepare();
+    await approve(executionId);
+    const sender = vi.fn<AtlassianSender>(async () => taskCreated());
+    jiraTaskSender(t, { createTask: sender });
+    const current = (await api.list({})).setups.find(row => row.id === setup.id)!;
+    await api.retire(command(current, "r01-retire"));
+    await expect(api.jiraTask!({ operation: "inspect-jira-task", executionId })).rejects.toThrow();
+    await expect(api.jiraTask!({ operation: "dispatch-jira-task", executionId })).rejects.toThrow();
+    expect(sender).toHaveBeenCalledTimes(0);
+  } finally { await t.f.close(); }
+}, 55_000);
+
 it("issues one exact deterministic Jira Task and durably settles it before returning", async () => {
   const t = await fixture();
   const entered = deferred<void>(), release = deferred<void>();

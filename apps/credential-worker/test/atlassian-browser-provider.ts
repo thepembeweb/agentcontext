@@ -6,13 +6,15 @@ export const browserOAuthCode = "fixture-browser-consent";
 export const browserOAuthSecret = "fixture-browser-secret";
 export const browserSite = "delivery-cloud";
 export const browserProject = { id: "12345678901234567890", key: "CHECKOUT", name: "Checkout delivery" };
+export const recoveryProject = { id: "12345678901234567891", key: "STORE", name: "Store operations" };
 const space = { id: "space-delivery", key: "DELV", name: "Delivery knowledge", status: "current" };
 const root = { id: "page-checkout", spaceId: space.id, parentId: null, title: "Checkout runbook", status: "current",
   version: { number: 4 } };
 const pages = [root, ...Array.from({ length: 9 }, (_, index) => ({ ...root, id: "page-checkout-" + (index + 1),
   parentId: root.id, parentType: "page", title: "Checkout procedure " + (index + 1) }))];
 
-export function createAtlassianBrowserProvider(redirectUri: string): AtlassianSender {
+export function createAtlassianBrowserProvider(redirectUri: string, observations: { pageProfileExchanges: number },
+  recoveryProjectSelected: () => Promise<boolean>): AtlassianSender {
   let sequence = 0, created = 0;
   const refreshTokens = new Map<string, AtlassianOAuthProfile>(), accessTokens = new Map<string, AtlassianOAuthProfile>();
   function issue(profile: AtlassianOAuthProfile) {
@@ -32,7 +34,12 @@ export function createAtlassianBrowserProvider(redirectUri: string): AtlassianSe
       if (body.grant_type === "authorization_code" && typeof body.code === "string" &&
           body.code.startsWith(browserOAuthCode + "-") && body.redirect_uri === redirectUri) {
         const profile = atlassianOAuthProfile.safeParse(body.code.slice(browserOAuthCode.length + 1));
-        if (profile.success) return issue(profile.data);
+        if (profile.success) {
+          if (profile.data === "confluence-pages" && ++observations.pageProfileExchanges === 1) {
+            return new Response(null, { status: 503 });
+          }
+          return issue(profile.data);
+        }
       }
       if (body.grant_type === "refresh_token" && typeof body.refresh_token === "string") {
         const profile = refreshTokens.get(body.refresh_token);
@@ -77,7 +84,12 @@ export function createAtlassianBrowserProvider(redirectUri: string): AtlassianSe
       return Response.json({ accountId: canWrite ? "fixture-jira-task-owner" : "fixture-jira-owner", active: true });
     }
     if (route === jira + "/project/search") {
-      return Response.json({ startAt: 0, maxResults: 50, isLast: true, values: [browserProject] });
+      return Response.json({ startAt: 0, maxResults: 50, isLast: true,
+        values: profile === "jira" ? [browserProject, recoveryProject] : [browserProject] });
+    }
+    if (route === jira + "/mypermissions" && url.searchParams.get("projectId") === recoveryProject.id) {
+      // Discovery and selection can succeed. A later verification observes the simulated withdrawal.
+      return Response.json({ permissions: { BROWSE_PROJECTS: { key: "BROWSE_PROJECTS", havePermission: !await recoveryProjectSelected() } } });
     }
     if (route === jira + "/mypermissions" && url.searchParams.get("projectId") === browserProject.id) {
       return Response.json({ permissions: { BROWSE_PROJECTS: { key: "BROWSE_PROJECTS", havePermission: true },

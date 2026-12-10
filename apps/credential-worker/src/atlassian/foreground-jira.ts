@@ -15,6 +15,7 @@ import { buildJiraTaskOperation } from "./jira-task";
 import type { composeAtlassianOperations } from "./operations";
 
 type Operations = Awaited<ReturnType<typeof composeAtlassianOperations>>;
+type Settlement = ReturnType<typeof atlassianJiraTaskPage.parse>["executionSettlement"];
 type Command = Extract<AtlassianManagementCommand, { executionId: string } | { operation: "prepare-jira-task" }>;
 const { tool, capability, effect } = independentJiraTaskCreation;
 const denied = (): never => { throw new PersistenceError("not_found"); };
@@ -25,6 +26,7 @@ export function createForegroundJiraTasks(runtime: MongoInfrastructure, clock: C
   authority: ExecutionAuthority, operations: Operations) {
   type Draft = { actor: Attribution; proposal: ReturnType<typeof IndependentJiraTaskProposalDto.parse>; expires: number };
   const drafts = new Map<string, Draft>();
+  let preparing = 0;
 
   async function execute(actor: Attribution, input: Command, cancellation?: AbortSignal) {
     cancellation?.throwIfAborted();
@@ -34,7 +36,6 @@ export function createForegroundJiraTasks(runtime: MongoInfrastructure, clock: C
     const service = operations.authenticate(actor);
     const store = new MongoExecutionStore(runtime, actor, mode.generation, authority, clock, ids);
     const now = clock.now().getTime();
-    for (const [id, draft] of drafts) if (draft.expires <= now) drafts.delete(id);
 
     if (input.operation === "prepare-jira-task") {
       const { target, projectKey } = await operations.taskTarget(actor, input.id);
@@ -44,8 +45,9 @@ export function createForegroundJiraTasks(runtime: MongoInfrastructure, clock: C
     }
 
     const executionId = input.executionId, draft = drafts.get(executionId);
-    if (input.operation === "request-jira-task-approval") {
-      if (!draft || fingerprint(draft.actor) !== fingerprint(actor)) return stale();
+    const sameDraftOwner = !!draft && fingerprint(draft.actor) === fingerprint(actor);
+    const liveDraft = sameDraftOwner && draft.expires > now;
+    if (input.operation === "request-jira-task-approval" && liveDraft) {
       const approval = await service.requestIndependentJiraTaskApproval(draft.proposal);
       return page(draft.proposal, approval, "requester");
     }
@@ -60,10 +62,16 @@ export function createForegroundJiraTasks(runtime: MongoInfrastructure, clock: C
       return (await state.one("exec_approvals", { ...u.scope, "value.binding.preview.operation": "jira-create-issue@2" }))?.value;
     });
     if (!saved) {
-      if (input.operation === "inspect-jira-task" && requester && draft && fingerprint(draft.actor) === fingerprint(actor)) {
+      if (!requester || current.sessionId !== actor.sessionId) return denied();
+      const connectorId = current.value.compositionSnapshot.tools.find(entry => entry.tool.id === tool.id)?.connectorId;
+      if (!connectorId) return denied();
+      await operations.taskTarget(actor, connectorId);
+      if (input.operation === "inspect-jira-task" && liveDraft && !current.value.completedAt) {
         return page(draft.proposal, null, "requester");
       }
-      return denied();
+      await store.abandonForegroundJiraTask(executionId, sameDraftOwner && !liveDraft ? { fence: draft.proposal.fence } : undefined);
+      if (sameDraftOwner && !liveDraft) drafts.delete(executionId);
+      return stale();
     }
     const preview = saved.binding.preview;
     if (preview.operation !== "jira-create-issue@2" || !preview.creation || !saved.binding.connectorId) return denied();
@@ -89,39 +97,37 @@ export function createForegroundJiraTasks(runtime: MongoInfrastructure, clock: C
       ...presentation, receipt, approvalId: saved.id, deadline: Date.parse(saved.expiresAt)
     });
     if (saved.consumption) {
-      const outcome = await service.recoverIndependentJiraTask(mutation(saved.consumption.receipt));
-      return page(presentation, saved, "requester", outcome);
+      const result = await recover(service, mutation(saved.consumption.receipt));
+      if (result.executionSettlement === "settled") drafts.delete(executionId);
+      return page(presentation, saved, "requester", result.outcome, false, result.executionSettlement);
     }
 
-    const sameSession = draft && fingerprint(draft.actor) === fingerprint(actor);
+    let settlement: Settlement = current.value.completedAt ? "settled" : "open";
+    if (!liveDraft && current.sessionId === actor.sessionId && settlement === "open") {
+      settlement = await store.abandonForegroundJiraTask(executionId, sameDraftOwner ? { fence: draft.proposal.fence } : undefined);
+      if (sameDraftOwner) drafts.delete(executionId);
+    }
+    if (input.operation === "request-jira-task-approval") return stale();
     if (input.operation === "dispatch-jira-task") {
-      if (!sameSession || saved.status !== "approved") return stale();
+      if (!liveDraft || settlement !== "open" || saved.status !== "approved") return stale();
       const receipt = await service.admitIndependentJiraTask(draft.proposal, saved.id);
       const request = mutation(receipt);
-      const outcome = await service.createIndependentJiraTask(request, cancellation).catch(async (failure: unknown) => {
-        const recovered = await service.recoverIndependentJiraTask(request).catch(() => undefined);
-        if (!recovered) throw failure;
-        return recovered;
-      });
-      // The issue ledger is already durable. Close the foreground execution with a non-sensitive summary.
-      if (outcome.status === "confirmed" || outcome.status === "rejected" || outcome.status === "operator-review-required") {
-        try {
-          const running = await store.findById(executionId);
-          if (outcome.status === "confirmed") {
-            await store.stageResult(draft.proposal.fence, { status: "confirmed" });
-            await store.transition(draft.proposal.fence, running.revision, "succeeded", { status: "succeeded", summary: "Jira Task confirmed" });
-          } else {
-            await store.transition(draft.proposal.fence, running.revision, "failed", {
-              status: "failed", code: outcome.status === "operator-review-required" ? "TOOL_OUTCOME_UNKNOWN" : "TOOL_ACCESS_DENIED",
-              message: outcome.status === "operator-review-required" ? "Jira Task requires operator review" : "Jira rejected the Task"
-            });
-          }
-        } catch { /* The canonical issue ledger remains the source for recovery. */ }
-        drafts.delete(executionId);
-      }
-      return page(presentation, { ...saved, status: "consumed" }, "requester", outcome);
+      const result = await service.createIndependentJiraTask(request, cancellation).then(
+        () => recover(service, request),
+        (failure: unknown) => recover(service, request).catch(() => { throw failure; })
+      );
+      if (result.executionSettlement === "settled") drafts.delete(executionId);
+      return page(presentation, { ...saved, status: "consumed" }, "requester", result.outcome, false, result.executionSettlement);
     }
-    return page(presentation, saved, "requester", null, sameSession === true);
+    return page(presentation, saved, "requester", null, liveDraft && settlement === "open", settlement);
+  }
+
+  async function recover(service: ReturnType<Operations["authenticate"]>, request: ReturnType<typeof IndependentJiraTaskMutationDto.parse>) {
+    try { return await service.reconcileIndependentJiraTask(request); }
+    catch (failure) {
+      const outcome = await service.recoverIndependentJiraTask(request).catch(() => { throw failure; });
+      return { outcome, executionSettlement: "recovery-required" as const };
+    }
   }
 
   async function prepare(store: MongoExecutionStore, target: ReturnType<typeof IndependentJiraTaskPreparationDto.shape.target.parse>,
@@ -133,10 +139,18 @@ export function createForegroundJiraTasks(runtime: MongoInfrastructure, clock: C
     if (prior) {
       if (prior === "input_conflict") return stale();
       const previous = drafts.get(prior.existing.id);
-      if (!previous || fingerprint(previous.actor) !== fingerprint(actor)) return stale();
+      const sameOwner = previous && fingerprint(previous.actor) === fingerprint(actor);
+      if (!sameOwner || previous.expires <= clock.now().getTime()) {
+        await store.abandonForegroundJiraTask(prior.existing.id, sameOwner ? { fence: previous.proposal.fence } : undefined);
+        if (sameOwner) drafts.delete(prior.existing.id);
+        return stale();
+      }
       return page(previous.proposal, null, "requester");
     }
-    if (drafts.size >= 128) return stale();
+    for (const [id, draft] of drafts) {
+      if (draft.expires <= clock.now().getTime()) drafts.delete(id);
+    }
+    if (drafts.size + preparing >= 128) return stale();
     const timestamp = clock.now().toISOString(), executionId = ids.next("jira-task"), graph = { id: "graph-atlassian-jira-task", version: 1 };
     const agentProfileId = "foreground-atlassian-jira", agentProfileVersionId = "foreground-atlassian-jira-v1";
     const record: ExecutionRecord = { id: executionId, organisationId, workspaceId, principalId, agentProfileId,
@@ -148,13 +162,17 @@ export function createForegroundJiraTasks(runtime: MongoInfrastructure, clock: C
       effectiveLimits: limits, budget: executionBudgetSnapshot(limits, [], 0), status: "queued", createdAt: timestamp,
       queuedAt: timestamp, updatedAt: timestamp, startedAt: null, completedAt: null, cancellationRequestedAt: null,
       simulationGeneration: generation, workerAttempts: 0, revision: 1, terminalOutcome: null, correlationId: ids.next("correlation") };
-    if (await store.create(record, keyHash, selected, "foreground") !== "created") return stale();
-    const claim = await store.acquireForegroundLease(executionId, "foreground-jira-task", maxExecutionLeaseMs);
-    if (claim.status !== "acquired") return stale();
-    const { lease } = claim;
-    if ((await store.transition(lease, 1, "running", null)).status !== "updated") return stale();
-
+    const preparation: NonNullable<Parameters<MongoExecutionStore["abandonForegroundJiraTask"]>[1]> = {};
+    preparing++;
     try {
+      if (await store.create(record, keyHash, selected, "foreground") !== "created") return stale();
+      preparation.admitted = true;
+      const claim = await store.acquireForegroundLease(executionId, "foreground-jira-task", maxExecutionLeaseMs);
+      if (claim.status !== "acquired") return stale();
+      const { lease } = claim;
+      preparation.fence = lease;
+      if ((await store.transition(lease, 1, "running", null)).status !== "updated") return stale();
+
       const checkpointId = "jira-task-proposal", occurrence = { namespace: "", nodeId: "tools", occurrence: "turn-1", ordinal: 0 };
       const checkpoint = ExecutionCheckpointInputDto.parse({ id: checkpointId, parentId: null, namespace: "", graph,
         formatVersion: 1, pendingWrites: [], state: { format: 1,
@@ -173,24 +191,26 @@ export function createForegroundJiraTasks(runtime: MongoInfrastructure, clock: C
           argumentHashAlgorithm: "sha256-json-v1", checkpointId, occurrence, effect, maxAttempts: 1
         } });
       const prepared = await operations.authenticate(actor).prepareIndependentJiraTaskCreation(command, cancellation);
+      cancellation?.throwIfAborted();
+      if (prepared.validUntil <= clock.now().getTime()) return stale();
       const proposal = IndependentJiraTaskProposalDto.parse({ ...command, target: prepared.target, deadline: prepared.validUntil });
       drafts.set(executionId, { actor, proposal, expires: prepared.validUntil });
       return page(proposal, null, "requester");
     } catch (error) {
-      await store.releaseLease(lease).catch(() => {});
+      if (preparation.admitted && await store.abandonForegroundJiraTask(executionId, preparation) !== "settled") return stale();
       throw error;
-    }
+    } finally { preparing--; }
   }
 
   function page(input: Pick<ReturnType<typeof IndependentJiraTaskProposalDto.parse>, "target" | "args"> & { fence?: { executionId: string } },
     record: HumanApproval | null, relationship: "requester" | "reviewer",
-    outcome: IndependentJiraTaskOutcome | null = null, liveDraft = false) {
+    outcome: IndependentJiraTaskOutcome | null = null, liveDraft = false, executionSettlement?: Settlement) {
     const executionId = record?.binding.executionId ?? input.fence?.executionId;
     const target = IndependentJiraTaskCreationPreparationDto.shape.target.parse(input.target);
     const approval = record && ApprovalSummaryDto.parse({
       id: record.id, revision: record.revision, status: record.status, createdAt: record.createdAt, expiresAt: record.expiresAt
     });
-    return atlassianJiraTaskPage.parse({ executionId, preview: buildJiraTaskOperation({ ...input, target }), approval, outcome,
+    return atlassianJiraTaskPage.parse({ executionId, preview: buildJiraTaskOperation({ ...input, target }), approval, outcome, executionSettlement,
       mayReview: relationship === "reviewer" && record?.status === "pending",
       mayDispatch: relationship === "requester" && liveDraft && record?.status === "approved",
       mayRequestApproval: relationship === "requester" && !record });

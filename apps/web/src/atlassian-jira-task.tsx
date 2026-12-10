@@ -76,6 +76,8 @@ export default function AtlassianJiraTask({ available, enrollments, pending, ope
         result.approval ? "Approval " + result.approval.status : "Ready to request approval"}</p>
       {result.approval && <p>Approval {result.approval.id} · revision {result.approval.revision}</p>}
       {result.outcome?.status === "confirmed" && <p>Jira issue <strong>{result.outcome.issue.issueKey}</strong></p>}
+      {result.executionSettlement === "recovery-required" && <p role="status">Execution settlement is pending. Load Task status to reconcile it.</p>}
+      {result.executionSettlement === "settled" && !result.outcome && <p role="status">The proposal is closed. Prepare a new Task to continue.</p>}
       {result.outcome?.status === "operator-review-required" && <p>Check the original operation’s status before proposing another Task.</p>}
       <div className="actions">
         {result.mayRequestApproval && <button disabled={pending} onClick={async () => {

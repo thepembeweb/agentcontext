@@ -31,6 +31,7 @@ export const atlassianJiraTaskPage = taskKey.extend({
   preview: JiraTaskCreationOperationDto,
   approval: ApprovalSummaryDto.nullable(),
   outcome: IndependentJiraTaskOutcomeDto.nullable(),
+  executionSettlement: z.enum(["open", "settled", "recovery-required"]).optional(),
   mayReview: z.boolean(),
   mayDispatch: z.boolean(),
   mayRequestApproval: z.boolean()
