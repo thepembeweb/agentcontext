@@ -388,21 +388,12 @@ try {
   assert.equal((await browser(pinnedStatus,undefined,headers)).status,404);
   stage.name = "approval arrives before matching activation evidence";
   const physicalBeforePhase = compose("logs","protected").match(/"event":"fixture-transport"/gu)?.length ?? 0;
-  await activate("agent-execution",async () => {
+  await activate("knowledge-ingestion",async () => {
     await wait(1250);
     assert.equal(log("github-acceptance-phase").phase,"independent-pat");
     assert.equal((await browser(pinnedStatus,undefined,headers)).status,404);
     assert.equal(compose("logs","protected").match(/"event":"fixture-transport"/gu)?.length ?? 0,physicalBeforePhase);
   });
-  stage.name = "protected Agent Builder and execution";
-  const agent = { id:fixed.agentWorkspaceId };
-  const templates = apiContract.listAgentTemplates.responses[200].parse(await call("listAgentTemplates",agent)).data;
-  assert.equal(templates.versions[0]?.configurable,true,"The admitted repository must be available to Agent Builder");
-  const selectedTemplate = templates.versions[0]!;
-  const profile = apiContract.publishAgentProfile.responses[200].parse(await call("publishAgentProfile",agent,{
-    profileId:null,expectedVersionId:null,expectedRevision:0,fromTemplate:{ template:{ id:selectedTemplate.id,version:selectedTemplate.version },
-      generation:templates.generation,optionalTools:[],optionalSkills:[],inputs:{ name:"Fixture investigator",connectorId:agentConnector,repositoryIds:["60"] } }
-  })).data;
   const physical = () => compose("logs","--no-log-prefix","protected").split("\n").filter(line=>line.includes('"event":"fixture-transport"')).length;
   function verifyCanonicalBeforeDispatch(phase:string,operation:"execute"|"snapshot") {
     const events = compose("logs","--no-log-prefix","protected").split("\n")
@@ -432,47 +423,7 @@ try {
     await put("common/"+event,"verified");
     return operation;
   }
-  const run = apiContract.startAgentRun.responses[202].parse(await withDenials("fixture-active-agent-denials",()=>call("startAgentRun",agent,{
-    agentProfileId:profile.id,expectedProfileVersionId:profile.currentVersionId,expectedGeneration:templates.generation,
-    idempotencyKey:"fixture-graph",repositoryQuestion:{ question:"Review the repository architecture" }
-  },202))).data;
-  if (run.status !== "succeeded") {
-    const failure = { failure:run.failureCode,status:run.status };
-    let observations: unknown;
-    try { observations = fixtureDatabase("admin",`return scoped.exec_traces.find(${JSON.stringify({
-      workspaceId:fixed.agentWorkspaceId,executionId:run.id
-    })}).sort({ "value.sequence":-1 }).limit(12).toArray().map(({ value }) => ({
-      kind:value.detail.kind,stage:value.detail.stage,state:value.detail.state,failure:value.detail.failure
-    }));`); } catch { observations = "trace query unavailable"; }
-    const upstream = compose("logs","--no-log-prefix","protected").split("\n").filter(line => line.includes('"event":"fixture-transport"')).length;
-    assert.fail(JSON.stringify({ ...failure,observations,fixtureRequests:upstream }));
-  }
-  stage.name = "protected Agent result publication";
-  verifyCanonicalBeforeDispatch("agent-execution","execute");
-  const report = apiContract.getRepositoryInvestigation.responses[200].parse(await call("getRepositoryInvestigation",{ ...agent,executionId:run.id })).data;
-  assert.equal(report.synthetic,true,"The fixture report must identify its synthetic observations");
-  assert.equal(report.repositoryId,60);
-  stage.name = "protected Agent result history and trace";
-  const journal = apiContract.readRunEvents.responses[200].parse(await call("readRunEvents",{ ...agent,executionId:run.id })).data;
-  assert.ok(journal.events.length);
-  const history = apiContract.listAgentRuns.responses[200].parse(await call("listAgentRuns",agent)).data;
-  assert.ok(history.runs.some(item => item.id === run.id));
-  const trace = apiContract.readExecutionTrace.responses[200].parse(await call("readExecutionTrace",{ ...agent,executionId:run.id })).data;
-  assert.equal(trace.retainedCounts.invocations,4);
-  const original = log("github-observation-baseline").original;
-  stage.name = "permanent withdrawal of the observed activation";
-  const withdrawnEvidence = get("worker/activation.json");
-  const managementStatus = "/api/v1/github-setups/"+agentConnector+query;
-  assert.equal((await browser(managementStatus,undefined,headers)).status,200);
-  const beforeWithdrawal = physical();
-  docker("exec",box,"rm","--","/fixture/worker/activation.json");
-  await eventually(async()=>assert.equal((await browser(managementStatus,undefined,headers)).status,404),
-    "Removing activation evidence did not withdraw the phase");
-  await put("worker/activation.json",withdrawnEvidence);
-  assert.equal((await browser(managementStatus,undefined,headers)).status,404);
-  assert.equal(physical(),beforeWithdrawal);
   stage.name = "signed Knowledge acquisition";
-  await activate("knowledge-ingestion");
   const knowledge = { id:fixed.knowledgeWorkspaceId };
   const saved = apiContract.createSource.responses[201].parse(await call("createSource",knowledge,{
     type:"git",name:"Fixture source",connectorId:knowledgeConnector,
@@ -551,6 +502,59 @@ try {
   assert.deepEqual(apiContract.getCitation.responses[200].parse(await call("getCitation",{
     ...knowledge,documentId:document.id,revisionId:citation.revisionId,chunkId:citation.chunkId
   })).data,disclosed);
+
+  console.log(JSON.stringify({ event:"fixture-knowledge-verified",candidate,signedSource:true,
+    publishedCitation:true,authenticatedSourceDowngrade:"denied" }));
+
+  await activate("agent-execution");
+  stage.name = "protected Agent Builder and execution";
+  const agent = { id:fixed.agentWorkspaceId };
+  const templates = apiContract.listAgentTemplates.responses[200].parse(await call("listAgentTemplates",agent)).data;
+  assert.equal(templates.versions[0]?.configurable,true,"The admitted repository must be available to Agent Builder");
+  const selectedTemplate = templates.versions[0]!;
+  const profile = apiContract.publishAgentProfile.responses[200].parse(await call("publishAgentProfile",agent,{
+    profileId:null,expectedVersionId:null,expectedRevision:0,fromTemplate:{ template:{ id:selectedTemplate.id,version:selectedTemplate.version },
+      generation:templates.generation,optionalTools:[],optionalSkills:[],inputs:{ name:"Fixture investigator",connectorId:agentConnector,repositoryIds:["60"] } }
+  })).data;
+  const run = apiContract.startAgentRun.responses[202].parse(await withDenials("fixture-active-agent-denials",()=>call("startAgentRun",agent,{
+    agentProfileId:profile.id,expectedProfileVersionId:profile.currentVersionId,expectedGeneration:templates.generation,
+    idempotencyKey:"fixture-graph",repositoryQuestion:{ question:"Review the repository architecture" }
+  },202))).data;
+  if (run.status !== "succeeded") {
+    const failure = { failure:run.failureCode,status:run.status };
+    let observations: unknown;
+    try { observations = fixtureDatabase("admin",`return scoped.exec_traces.find(${JSON.stringify({
+      workspaceId:fixed.agentWorkspaceId,executionId:run.id
+    })}).sort({ "value.sequence":-1 }).limit(12).toArray().map(({ value }) => ({
+      kind:value.detail.kind,stage:value.detail.stage,state:value.detail.state,failure:value.detail.failure
+    }));`); } catch { observations = "trace query unavailable"; }
+    const upstream = compose("logs","--no-log-prefix","protected").split("\n").filter(line => line.includes('"event":"fixture-transport"')).length;
+    assert.fail(JSON.stringify({ ...failure,observations,fixtureRequests:upstream }));
+  }
+  stage.name = "protected Agent result publication";
+  verifyCanonicalBeforeDispatch("agent-execution","execute");
+  const report = apiContract.getRepositoryInvestigation.responses[200].parse(await call("getRepositoryInvestigation",{ ...agent,executionId:run.id })).data;
+  assert.equal(report.synthetic,true,"The fixture report must identify its synthetic observations");
+  assert.equal(report.repositoryId,60);
+  stage.name = "protected Agent result history and trace";
+  const journal = apiContract.readRunEvents.responses[200].parse(await call("readRunEvents",{ ...agent,executionId:run.id })).data;
+  assert.ok(journal.events.length);
+  const history = apiContract.listAgentRuns.responses[200].parse(await call("listAgentRuns",agent)).data;
+  assert.ok(history.runs.some(item => item.id === run.id));
+  const trace = apiContract.readExecutionTrace.responses[200].parse(await call("readExecutionTrace",{ ...agent,executionId:run.id })).data;
+  assert.equal(trace.retainedCounts.invocations,4);
+  const original = log("github-observation-baseline").original;
+  stage.name = "permanent withdrawal of the observed activation";
+  const withdrawnEvidence = get("worker/activation.json");
+  const managementStatus = "/api/v1/github-setups/"+agentConnector+query;
+  assert.equal((await browser(managementStatus,undefined,headers)).status,200);
+  const beforeWithdrawal = physical();
+  docker("exec",box,"rm","--","/fixture/worker/activation.json");
+  await eventually(async()=>assert.equal((await browser(managementStatus,undefined,headers)).status,404),
+    "Removing activation evidence did not withdraw the phase");
+  await put("worker/activation.json",withdrawnEvidence);
+  assert.equal((await browser(managementStatus,undefined,headers)).status,404);
+  assert.equal(physical(),beforeWithdrawal);
 
   stage.name = "dedicated original PAT observation";
   await put("worker/fixture.pat-expired","fixture");
