@@ -437,18 +437,22 @@ try {
     idempotencyKey:"fixture-graph",repositoryQuestion:{ question:"Review the repository architecture" }
   },202))).data;
   if (run.status !== "succeeded") {
-    const observations = fixtureDatabase("admin",`return scoped.exec_traces.find(${JSON.stringify({
+    const failure = { failure:run.failureCode,status:run.status };
+    let observations: unknown;
+    try { observations = fixtureDatabase("admin",`return scoped.exec_traces.find(${JSON.stringify({
       workspaceId:fixed.agentWorkspaceId,executionId:run.id
     })}).sort({ "value.sequence":-1 }).limit(12).toArray().map(({ value }) => ({
       kind:value.detail.kind,stage:value.detail.stage,state:value.detail.state,failure:value.detail.failure
-    }));`);
+    }));`); } catch { observations = "trace query unavailable"; }
     const upstream = compose("logs","--no-log-prefix","protected").split("\n").filter(line => line.includes('"event":"fixture-transport"')).length;
-    assert.fail(JSON.stringify({ failure:run.failureCode,status:run.status,observations,fixtureRequests:upstream }));
+    assert.fail(JSON.stringify({ ...failure,observations,fixtureRequests:upstream }));
   }
+  stage.name = "protected Agent result publication";
   verifyCanonicalBeforeDispatch("agent-execution","execute");
   const report = apiContract.getRepositoryInvestigation.responses[200].parse(await call("getRepositoryInvestigation",{ ...agent,executionId:run.id })).data;
   assert.equal(report.synthetic,true,"The fixture report must identify its synthetic observations");
   assert.equal(report.repositoryId,60);
+  stage.name = "protected Agent result history and trace";
   const journal = apiContract.readRunEvents.responses[200].parse(await call("readRunEvents",{ ...agent,executionId:run.id })).data;
   assert.ok(journal.events.length);
   const history = apiContract.listAgentRuns.responses[200].parse(await call("listAgentRuns",agent)).data;
@@ -612,8 +616,11 @@ try {
     canonicalAdmission:"verified",phaseInputOrdering:"verified",socketLock:"verified",channelRotation:"verified",
     restartRecovery:"verified",externalGitHubRequests:0 }));
 } catch (error) {
+  const location = error instanceof Error && error.stack?.match(/github-deployment-fixture\.mts:(\d+):\d+/u)?.[1];
+  const safeMessage = error instanceof Error && error.message === "Fixture API returned invalid JSON" ? " "+error.message : "";
   console.error("Local GitHub deployment fixture stopped during "+stage.name,
-    error instanceof assert.AssertionError ? "assertion: "+error.message : error instanceof Error ? error.name + (error instanceof ReferenceError ? " " + error.message : "") : "error");
+    error instanceof assert.AssertionError ? "assertion: "+error.message : error instanceof Error ? error.name+safeMessage : "error",
+    ...(location ? ["at fixture line "+location] : []));
   process.exitCode = 1;
 } finally {
   const cleanup = (args:string[]) => { try { docker(...args); } catch { /* A partially provisioned resource can already be gone. */ } };
