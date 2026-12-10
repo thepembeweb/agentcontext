@@ -4,14 +4,16 @@ import { request } from "./trigger-journeys";
 import { navigate } from "./management-journeys";
 import { waitForAppReady } from "./readiness";
 
-async function login(page: Page, mode: string, user = "manager") {
+async function login(page: Page, mode: string, user = "manager", workspaceId = "workspace") {
   await page.goto("/");
   await waitForAppReady(page, mode);
   await page.getByLabel("Email").fill(user + "@example.test");
   await page.getByLabel("Password", { exact: true }).fill("Synthetic-atlassian-browser-2026!");
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(page.locator(".profile-menu summary")).toHaveText(user);
-  await page.getByRole("combobox", { name: "Workspace", exact: true }).selectOption("workspace");
+  const workspacePicker = page.getByRole("combobox", { name: "Workspace", exact: true });
+  await workspacePicker.selectOption(workspaceId);
+  await expect(workspacePicker).toHaveValue(workspaceId);
 }
 
 async function consent(page: Page, product: "Jira" | "Confluence", profile: string, account: string) {
@@ -57,7 +59,8 @@ test("enrolls and withdraws an exact protected Jira project", async ({ page }, i
   await expect(page.getByText("Cleanup scheduled", { exact: true })).toBeVisible({ timeout: 30_000 });
 });
 
-const delivery = "/api/v1/workspaces/workspace-delivery";
+const knowledgeWorkspace = "workspace-delivery";
+const delivery = `/api/v1/workspaces/${knowledgeWorkspace}`;
 
 async function call(page: Page, path: string, status: number, body?: unknown) {
   const result = await request(page, delivery + path, body);
@@ -156,6 +159,9 @@ test("continues a protected Confluence tree through acquisition, independent pub
   await page.reload();
   await waitForAppReady(page, info.project.name);
   await page.getByRole("combobox", { name: "Workspace", exact: true }).selectOption("workspace-delivery");
+  // Keep the session on the fixture origin without concurrent workspace polling during HTTP setup.
+  const idle = "/__atlassian-browser/ready";
+  await page.goto(idle);
   const resumed = apiContract.getSource.responses[200].parse(await call(page, sourcePath, 200)).data;
   expect(resumed.syncStatus).toBe("syncing");
   const lastBatch = await synchronize();
@@ -205,19 +211,50 @@ test("continues a protected Confluence tree through acquisition, independent pub
   const context = await browser.newContext({ ...(baseURL && { baseURL }), ignoreHTTPSErrors: true });
   try {
     const reviewer = await context.newPage();
-    await login(reviewer, info.project.name, "replacement");
-    const projection = apiContract.getProtectedPublicationProjection.responses[200].parse(
-      await call(reviewer, reviewPath + "/projection", 200)).data;
-    expect(projection.review).toMatchObject({ id: review.id, revisionId: review.revisionId, version: assigned.version });
-    expect(projection.markdown).toContain("checkout recovery checklist");
-    const approved = apiContract.approvePublicationReview.responses[200].parse(
-      await call(reviewer, reviewPath + "/approve", 200, { expectedVersion: projection.review.version })).data;
-    expect(approved).toMatchObject({ status: "approved", approvals: [{ reviewerId: "replacement" }] });
+    await login(reviewer, info.project.name, "replacement", knowledgeWorkspace);
+    const reviewResponses: string[] = [];
+    reviewer.on("response", response => {
+      const { pathname } = new URL(response.url());
+      if (pathname.startsWith("/api/")) reviewResponses.push(`${response.request().method()} ${pathname} ${response.status()}`);
+    });
+    const approved = await test.step("approves the exact assigned revision in Collections", async () => {
+      try {
+        const queue = apiContract.listPublicationReviews.responses[200].parse(
+          await call(reviewer, "/publication-reviews", 200)).data;
+        expect(queue).toContainEqual(expect.objectContaining({
+          id: review.id, revisionId: review.revisionId, version: assigned.version,
+          protectedReview: expect.objectContaining({ reviewerId: "replacement", canReview: true })
+        }));
+        await navigate(reviewer, "Collections");
+        await expect(reviewer.getByText("Document inventory is unavailable with your current access.")).toBeVisible({ timeout: 20_000 });
+        const assignedReview = reviewer.getByRole("region", { name: "Assigned publication review" })
+          .filter({ hasText: `Revision ${review.revisionId}` });
+        await assignedReview.getByRole("button", { name: "Open assigned revision" }).click();
+        await expect(assignedReview.getByLabel("Markdown preview")).toContainText("checkout recovery checklist");
+        const [response] = await Promise.all([
+          reviewer.waitForResponse(response => response.request().method() === "POST" &&
+            new URL(response.url()).pathname === `${delivery}${reviewPath}/approve`, { timeout: 20_000 }),
+          assignedReview.getByRole("button", { name: "Approve revision" }).click()
+        ]);
+        expect(response.request().postDataJSON()).toEqual({ expectedVersion: assigned.version });
+        expect(response.status()).toBe(200);
+        const decision = apiContract.approvePublicationReview.responses[200].parse(await response.json()).data;
+        expect(decision).toMatchObject({
+          revisionId: review.revisionId, status: "approved", approvals: [{ reviewerId: "replacement" }]
+        });
+        return decision;
+      } catch (error) {
+        await info.attach("reviewer-collections", {
+          body: (await reviewer.locator("main").ariaSnapshot({ timeout: 1000 }).catch(() => "")) + "\n" + reviewResponses.join("\n"),
+          contentType: "text/plain"
+        });
+        throw error;
+      }
+    });
+    await reviewer.goto(idle);
     await call(reviewer, reviewPath + "/publish", 404, { expectedVersion: approved.version });
     await reviewer.goto("about:blank");
-    await page.goto("/");
-    await waitForAppReady(page, info.project.name);
-    await expect(page.locator(".profile-menu summary")).toHaveText("manager");
+    await page.goto(idle);
     const published = apiContract.publishReview.responses[200].parse(await call(page, reviewPath + "/publish", 200, {
       expectedVersion: approved.version
     })).data;
@@ -236,9 +273,7 @@ test("continues a protected Confluence tree through acquisition, independent pub
     expect(citation).toMatchObject({ revisionId: review.revisionId });
     expect(citation.provenance.some(entry => entry.type === "source" && job.snapshotIds.includes(entry.referenceId))).toBe(true);
     await page.goto("about:blank");
-    await reviewer.goto("/");
-    await waitForAppReady(reviewer, info.project.name);
-    await expect(reviewer.locator(".profile-menu summary")).toHaveText("replacement");
+    await reviewer.goto(idle);
     await call(reviewer, citationPath, 404);
   } finally { await context.close(); }
 });

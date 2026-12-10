@@ -105,8 +105,21 @@ function KnowledgeContents({ client, workspace, userId, onAccessLoss, initial }:
   const id = workspace?.id ?? "";
   const enabled = !!workspace && workspace.type === "knowledge" && workspace.access.canAccessResources;
   const collections = useQuery({ queryKey: ["knowledge", id, "collections"], queryFn: () => client.listCollections(id), enabled });
-  const documents = useQuery({ queryKey: ["knowledge", id, "documents"], queryFn: () => client.listDocuments(id),
-    enabled, refetchInterval: 1000, refetchIntervalInBackground: true });
+  const documents = useQuery({
+    queryKey: ["knowledge", id, "documents", "collections"], enabled,
+    queryFn: async () => {
+      try { return await client.listDocuments(id); }
+      catch (error) {
+        // The review queue has its own authority. Replace cached inventory on denial.
+        if (isAccessLoss(error)) return null;
+        throw error;
+      }
+    },
+    refetchInterval: query => query.state.data === null ? false : 1000,
+    refetchIntervalInBackground: true
+  });
+  const documentInventoryDenied = documents.data === null;
+  const inventoryError = collections.error || documents.error;
   const reviews = useQuery({ queryKey: ["knowledge", id, "publication-reviews"], queryFn: () => client.listPublicationReviews(id),
     enabled, refetchInterval: 1000, refetchIntervalInBackground: true });
   const [collectionId, setCollectionId] = useState(initial?.collectionId ?? "");
@@ -120,18 +133,29 @@ function KnowledgeContents({ client, workspace, userId, onAccessLoss, initial }:
   const [slug, setSlug] = useState("");
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["knowledge", id] });
   const selected = collections.data?.find((item) => item.id === collectionId);
-  const selectedDocument = documents.data?.find((item) => item.id === documentId && item.collectionId === collectionId);
+  const selectedDocument = inventoryError ? undefined :
+    documents.data?.find((item) => item.id === documentId && item.collectionId === collectionId);
   const canReadAudit = !!workspace?.access.permissions.includes("audit:read");
   const activity = useQuery({
     queryKey: ["knowledge", id, "collection-activity", collectionId],
     queryFn: () => client.listAuditEvents({
       offset: 0, limit: 10, workspaceId: id, resourceType: "knowledge-collection", resourceId: collectionId
     }),
-    enabled: enabled && !!selected && canReadAudit
+    enabled: enabled && !documentInventoryDenied && !!selected && canReadAudit
   });
-  const permissions = useKnowledgePermissions(client, id, userId, selected?.id, selectedDocument?.id, enabled);
-  const lostAccess = [permissions.error, collections.error, documents.error, activity.error, reviews.error].some(isAccessLoss);
+  const permissions = useKnowledgePermissions(client, id, userId, selected?.id, selectedDocument?.id, enabled && !documentInventoryDenied);
+  const lostAccess = [permissions.error, collections.error, activity.error, reviews.error].some(isAccessLoss);
   useEffect(() => { if (lostAccess) onAccessLoss(); }, [lostAccess, onAccessLoss]);
+  useEffect(() => {
+    if (!documentInventoryDenied) return;
+    setCollectionId("");
+    setDocumentId("");
+    for (const kind of ["revisions", "publications", "collection-activity"]) {
+      const filters = { queryKey: ["knowledge", id, kind] };
+      void queryClient.cancelQueries(filters);
+      queryClient.removeQueries(filters);
+    }
+  }, [documentInventoryDenied, id, queryClient]);
   const canCreate = permissions.allowed("create");
   const canUpdateCollection = permissions.allowed("collectionUpdate");
   const canDeleteCollection = permissions.allowed("collectionDelete");
@@ -192,8 +216,6 @@ function KnowledgeContents({ client, workspace, userId, onAccessLoss, initial }:
   if (!workspace || workspace.type !== "knowledge") return <section><h2>Collections</h2><p>Select a knowledge workspace.</p></section>;
   if (!workspace.access.canAccessResources) return <section><h2>Collections</h2><p>Administrative access does not grant access to knowledge resources.</p></section>;
   if (lostAccess) return <section><h2>Collections</h2><p role="alert">Knowledge access changed. Clearing protected content.</p></section>;
-  if (collections.error || documents.error) return <section><h2>Collections</h2>
-    <ErrorMessage error={collections.error || documents.error} /></section>;
   return <section><h2>Collections and documents</h2>
     <p>Authorised workspace members can review drafts here. Published revisions become searchable after indexing.</p>
     {(collections.isLoading || documents.isLoading) && <p>Loading knowledge...</p>}
@@ -201,12 +223,22 @@ function KnowledgeContents({ client, workspace, userId, onAccessLoss, initial }:
     <div className="card"><h3>Review queue</h3>
       <ErrorMessage error={reviews.error} />
       {reviews.data?.filter((review) => ["awaiting-review", "approved", "changes-requested"].includes(review.status)).map((review) => {
-        const doc = documents.data?.find((item) => item.id === review.documentId);
+        const doc = inventoryError || reviews.error ? undefined : documents.data?.find((item) => item.id === review.documentId);
         return doc && <p key={review.id}><button type="button" className="quiet" onClick={() => {
           setCollectionId(doc.collectionId); setDocumentId(doc.id);
         }}>{doc.title} — {review.status} — revision {review.revisionId}</button></p>;
       })}
     </div>
+    {!reviews.error && reviews.data?.filter(review => review.protectedReview?.canReview).map(review =>
+      <AssignedPublicationReview key={`${id}-${review.id}-${review.version}`} client={client} workspaceId={id} review={review} />)}
+    {documentInventoryDenied || inventoryError ? <div className="card"><h3>Collections</h3>
+      {documentInventoryDenied && <p role="status">Document inventory is unavailable with your current access.</p>}
+      <ErrorMessage error={inventoryError} />
+      <button type="button" disabled={collections.isFetching || documents.isFetching} onClick={() => {
+        void collections.refetch();
+        void documents.refetch();
+      }}>Refresh inventory</button>
+    </div> : <>
     <div className="card"><h3>Collections</h3>
       {collections.data?.length === 0 && <p>No collections yet.</p>}
       <ul>{collections.data?.map((collection) => <li key={collection.id}>
@@ -262,12 +294,11 @@ function KnowledgeContents({ client, workspace, userId, onAccessLoss, initial }:
       document={selectedDocument} initialRevision={initial?.documentId === selectedDocument.id ? initial.revisionId : undefined} canUpdate={canUpdateDocument && selected?.status === "active"} canDelete={canDeleteDocument && selected?.status === "active"}
       knownUpdate={knownDocumentUpdate && selected?.status === "active"} knownDelete={knownDocumentDelete && selected?.status === "active"}
       requirePermission={permissions.require} onAccessLoss={onAccessLoss} />}
-    {!reviews.error && reviews.data?.filter(review => review.protectedReview?.canReview).map(review =>
-      <AssignedPublicationReview key={`${id}-${review.id}-${review.version}`} client={client} workspaceId={id} review={review} />)}
     {selectedDocument && <PublicationPanel key={`${id}-${selectedDocument.id}-publication`} client={client} workspaceId={id}
       document={selectedDocument} reviews={reviews.data?.filter((review) => review.documentId === selectedDocument.id) ?? []}
       canUpdate={canUpdateDocument} canPublish={permissions.allowed("documentPublish")}
       requirePermission={permissions.require} onAccessLoss={onAccessLoss} />}
+    </>}
   </section>;
 }
 
@@ -364,7 +395,7 @@ function AssignedPublicationReview({ client, workspaceId, review }: { client: Ag
       await queryClient.invalidateQueries({ queryKey: ["knowledge", workspaceId, "publication-reviews"] });
     }
   });
-  return <section className="card">
+  return <section className="card" aria-label="Assigned publication review">
     <h3>Assigned publication review</h3>
     <p>Revision {review.revisionId} · {review.status} · expires {review.protectedReview?.expiresAt}</p>
     <button type="button" onClick={() => setOpen(!open)}>{open ? "Close revision" : "Open assigned revision"}</button>
