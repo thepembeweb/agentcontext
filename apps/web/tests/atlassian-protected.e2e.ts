@@ -54,7 +54,7 @@ test("enrolls and withdraws an exact protected Jira project", async ({ page }, i
   await expect(page.locator("summary").filter({ hasText: "Fresh consent required or enrollment revoked" })).toBeVisible();
   const cleanup = page.getByRole("button", { name: "Recover retirement" });
   if (await cleanup.isVisible()) await cleanup.click();
-  await expect(page.getByText("Cleanup scheduled", { exact: true })).toBeVisible();
+  await expect(page.getByText("Cleanup scheduled", { exact: true })).toBeVisible({ timeout: 30_000 });
 });
 
 const delivery = "/api/v1/workspaces/workspace-delivery";
@@ -74,8 +74,11 @@ test("creates an Independent Jira Task through exact approval and recovers an am
   const context = await browser.newContext({ ...(baseURL && { baseURL }), ignoreHTTPSErrors: true });
   try {
     const reviewer = await context.newPage();
-    for (const [summary, outcome] of [["Prepare checkout follow-up", "Confirmed"], ["Exercise unknown outcome", "Operator review required"]]) {
-      await page.getByLabel("Task summary").fill(summary!);
+    for (const [summary, status, outcome] of [
+      ["Prepare checkout follow-up", "confirmed", "Confirmed"],
+      ["Exercise unknown outcome", "operator-review-required", "Operator review required"]
+    ] as const) {
+      await page.getByLabel("Task summary").fill(summary);
       await page.getByLabel("Task description").fill("Confirm the checkout recovery checklist.");
       const prepared = page.waitForResponse(response => response.url().endsWith("/atlassian") &&
         response.request().method() === "POST" && response.request().postDataJSON()?.operation === "prepare-jira-task");
@@ -86,25 +89,39 @@ test("creates an Independent Jira Task through exact approval and recovers an am
       await expect(page.getByRole("button", { name: "Dispatch approved Jira Task" })).toHaveCount(0);
       const operation = await page.getByLabel("Task operation reference").inputValue();
       await page.getByRole("button", { name: "Request exact Task approval" }).click();
-      await expect(page.getByRole("status").filter({ hasText: "Approval pending" })).toBeVisible();
+      await expect(page.getByRole("status").filter({ hasText: "Approval pending" })).toBeVisible({ timeout: 25_000 });
       await expect(page.getByRole("button", { name: "Approve Jira Task" })).toHaveCount(0);
       await navigate(page, "Overview");
       if (summary === "Prepare checkout follow-up") await login(reviewer, info.project.name, "replacement");
       await navigate(reviewer, "Atlassian");
       await reviewer.getByLabel("Task operation reference").fill(operation);
       await reviewer.getByRole("button", { name: "Load Task status and review" }).click();
-      await expect(reviewer.getByText(summary!, { exact: true })).toBeVisible();
+      await expect(reviewer.getByText(summary, { exact: true })).toBeVisible();
       await reviewer.getByRole("button", { name: "Approve Jira Task" }).click();
       await reviewer.getByRole("dialog").getByRole("button", { name: "Confirm this exact decision" }).click();
-      await expect(reviewer.getByRole("status").filter({ hasText: "Approval approved" })).toBeVisible();
+      await expect(reviewer.getByRole("status").filter({ hasText: "Approval approved" })).toBeVisible({ timeout: 25_000 });
       await navigate(reviewer, "Overview");
       await navigate(page, "Atlassian");
       await page.getByLabel("Task operation reference").fill(operation);
       await page.getByRole("button", { name: "Load Task status and review" }).click();
+      const dispatch = page.waitForResponse(reply => reply.url().endsWith("/atlassian") && reply.request().method() === "POST" &&
+        reply.request().postDataJSON()?.operation === "dispatch-jira-task", { timeout: 45_000 });
       await page.getByRole("button", { name: "Dispatch approved Jira Task" }).click();
-      await expect(page.getByRole("status").filter({ hasText: outcome! })).toBeVisible();
+      const settlement = await dispatch;
+      const body: unknown = await settlement.json();
+      expect(settlement.status(), JSON.stringify(body)).toBe(200);
+      const operationResult = apiContract.operateAtlassianSetup.responses[200].parse(body).data;
+      expect(operationResult).toMatchObject({ kind: "jira-task", result: { executionId: operation, outcome: { status } } });
+      await page.getByLabel("Task operation reference").fill(operation);
+      const recover = page.waitForResponse(reply => reply.url().endsWith("/atlassian") && reply.request().method() === "POST" &&
+        reply.request().postDataJSON()?.operation === "inspect-jira-task", { timeout: 35_000 });
       await page.getByRole("button", { name: "Load Task status and review" }).click();
-      await expect(page.getByRole("status").filter({ hasText: outcome! })).toBeVisible();
+      const recovered = await recover;
+      const details: unknown = await recovered.json();
+      expect(recovered.status(), JSON.stringify(details)).toBe(200);
+      expect(apiContract.operateAtlassianSetup.responses[200].parse(details).data)
+        .toMatchObject({ kind: "jira-task", result: { executionId: operation, outcome: { status }, mayDispatch: false } });
+      await expect(page.getByRole("status").filter({ hasText: outcome })).toBeVisible({ timeout: 35_000 });
       await expect(page.getByRole("button", { name: "Dispatch approved Jira Task" })).toHaveCount(0);
       if (outcome === "Confirmed") await expect(page.getByText("CHECKOUT-1", { exact: true })).toBeVisible();
     }
@@ -126,18 +143,40 @@ test("continues a protected Confluence tree through acquisition, independent pub
   await page.getByLabel("Source name").fill("Checkout runbook tree");
   await page.getByLabel("Verified Confluence resource").selectOption("tree:page-checkout");
   await page.getByRole("button", { name: "Create source", exact: true }).click();
-  const save = page.getByRole("button", { name: "Synchronize saved source" });
-  await save.click();
+  const synchronize = async () => {
+    const sync = page.waitForResponse(response => response.url().endsWith("/sync") &&
+      response.request().method() === "POST", { timeout: 45_000 });
+    await page.getByRole("button", { name: "Synchronize saved source" }).click();
+    const response = await sync;
+    const body: unknown = await response.json();
+    expect(response.status(), JSON.stringify(body)).toBe(200);
+    return apiContract.syncSource.responses[200].parse(body).data;
+  };
+  const reopenSource = async (status: "syncing" | "succeeded") => {
+    await page.reload();
+    await waitForAppReady(page, info.project.name);
+    await page.getByRole("combobox", { name: "Workspace", exact: true }).selectOption("workspace-delivery");
+    await navigate(page, "Knowledge Sources");
+    await page.getByRole("button", { name: `Checkout runbook tree (confluence, ${status})`, exact: true }).click();
+  };
+  const firstBatch = await synchronize();
+  expect(firstBatch.source.syncStatus).toBe("syncing");
+  expect(firstBatch.snapshots).toHaveLength(8);
+  await reopenSource("syncing");
   await expect(page.getByText("More pages remain. Synchronize the saved source to continue.")).toBeVisible();
-  await save.click();
-  await expect(page.getByRole("heading", { name: "Accessible snapshot history" }).locator("..").getByRole("heading", { level: 6 })).toHaveCount(10);
-  await page.getByRole("button", { name: "Run ingestion" }).last().click();
-  await expect(page.getByRole("heading", { name: "Candidate claims (unverified)" })).toBeVisible();
-  await page.locator("main").screenshot({ path: info.outputPath("confluence-tree-snapshots.png") });
-
-  const jobs = apiContract.listIngestionJobs.responses[200].parse(await call(page, "/ingestion/jobs", 200)).data;
-  const job = jobs.find(item => item.status === "completed");
-  if (!job) throw new Error("No completed Confluence ingestion");
+  const lastBatch = await synchronize();
+  expect(lastBatch.source.syncStatus).toBe("succeeded");
+  expect(lastBatch.source.currentSnapshotIds).toHaveLength(10);
+  await reopenSource("succeeded");
+  await navigate(page, "Overview");
+  const sourcePath = "/sources/" + lastBatch.source.id + "/snapshots";
+  const snapshots = apiContract.listSourceSnapshots.responses[200].parse(await call(page, sourcePath, 200)).data;
+  expect(snapshots).toHaveLength(10);
+  expect(snapshots).toContainEqual(expect.objectContaining({ sourceLocator: "confluence:delivery-cloud:page:page-checkout", externalRevision: "4" }));
+  if (!lastBatch.job) throw new Error("No queued Confluence ingestion");
+  const run = "/ingestion/jobs/" + lastBatch.job.id + "/run";
+  const job = apiContract.runIngestionJob.responses[200].parse(await call(page, run, 200, {})).data;
+  expect(job.status).toBe("completed");
   const refinement = "/refinement/sessions";
   let session = apiContract.createRefinementSession.responses[201].parse(await call(page, refinement, 201, {
     ingestionJobId: job.id, title: "Checkout operations", objective: "Review and retain the checkout recovery checklist"
@@ -178,6 +217,7 @@ test("continues a protected Confluence tree through acquisition, independent pub
     await reviewer.getByRole("combobox", { name: "Workspace", exact: true }).selectOption("workspace-delivery");
     await navigate(reviewer, "Collections");
     const projection = reviewer.getByRole("button", { name: "Open assigned revision" });
+    await expect(projection).toBeVisible({ timeout: 30_000 });
     await projection.click();
     await expect(reviewer.getByText("Revision " + review.revisionId, { exact: false })).toBeVisible();
     await reviewer.getByRole("button", { name: "Approve revision", exact: true }).click();

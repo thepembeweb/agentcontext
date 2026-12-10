@@ -48,6 +48,7 @@ export class MongoKnowledgeSources implements SourceDirectory, SourceTransaction
   private readonly activations = new Map<string,Promise<{ fixture: ManagedSourceFixture; resources: ConnectorResource[] } | null>>();
   private readonly githubProjections = new Map<string,Promise<z.output<typeof githubRepositoryInventory>>>();
   private readonly confluenceOrigins = new Map<string, ConfluenceSourceProjection>();
+  private readonly confluenceLookups = new Map<string, Promise<ConfluenceSourceProjection | null>>();
   constructor(readonly request: KnowledgeRequest, fixtures: readonly ManagedSourceFixture[],private readonly github?: GitHubSourceProjections,
     private readonly githubSealKeys?: ReadonlyMap<string,string>,private readonly canonicalGitHub?: CanonicalGitHubSources,
     private readonly confluence?: { key: string; fence: ConfluenceSourceFence; inventory(connectorId: string): Promise<unknown> }) {
@@ -109,8 +110,18 @@ export class MongoKnowledgeSources implements SourceDirectory, SourceTransaction
   }
 
   async confluenceProjection(ws: string,id: string) {
-    if (!this.confluence || !await this.managesConfluence(ws,id)) return null;
-    const result = confluenceSourceProjection.parse(await this.confluence.inventory(id));
+    const channel = this.confluence;
+    if (!channel || ws !== this.request.scope.workspaceId) return null;
+    let lookup = this.confluenceLookups.get(id);
+    if (!lookup) {
+      lookup = this.managesConfluence(ws,id).then(async managed => managed ? confluenceSourceProjection.parse(await channel.inventory(id)) : null);
+      this.confluenceLookups.set(id,lookup);
+      // Parallel snapshot checks share an observation. Later authority checks fetch a fresh projection.
+      const clear = () => { this.confluenceLookups.delete(id); };
+      void lookup.then(clear,clear);
+    }
+    const result = await lookup;
+    if (!result) return null;
     requireState(result.binding.id === id && this.request.clock.now().getTime() < result.validUntil);
     this.request.narrow(result.validUntil);
     // Retain the first authority used by this request, even if later reads see a newer enrollment.

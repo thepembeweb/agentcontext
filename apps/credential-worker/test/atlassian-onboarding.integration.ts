@@ -2993,6 +2993,8 @@ it("M6.10e-R01 advances beyond the first bounded Confluence batch across lost ac
     expect(second.snapshots).toHaveLength(2);
     expect(second.source.currentSnapshotIds).toEqual([...first.snapshots,...second.snapshots].map(row => row.id));
     expect(second.job).toMatchObject({ status: "queued",snapshotIds: second.source.currentSnapshotIds });
+    const history = apiContract.listSourceSnapshots.responses[200].parse((await host.call("listSourceSnapshots",p)).body).data;
+    expect(history.map(item => item.id)).toEqual(second.source.currentSnapshotIds);
     expect(await t.f.db.collection("source_bindings").findOne({ id: source.id })).not.toHaveProperty("confluenceCheckpoint");
 
     const replayFirst = await sync(), replayLast = await sync();

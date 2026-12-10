@@ -12,8 +12,6 @@ type Source = Awaited<ReturnType<AgentContextApiClient["listSources"]>>[number];
 type SourceInput = Parameters<AgentContextApiClient["createSource"]>[1];
 type SourceType = SourceInput["type"];
 
-class WorkspaceAccessLost extends Error {}
-
 export function SourceManagementPanel({ client, workspace, userId, preferredEnrollment }: {
   client: AgentContextApiClient; workspace: Workspace | undefined; userId: string; preferredEnrollment?: string | undefined;
 }) {
@@ -39,23 +37,20 @@ export function SourceManagementPanel({ client, workspace, userId, preferredEnro
       });
     };
   }, [id, queryClient]);
-  const currentWorkspace = useQuery({
-    queryKey: ["sources", id, "workspace"], enabled: enabled && !blocked,
-    queryFn: async () => {
-      const current = (await client.listWorkspaces()).find((item) => item.id === id);
-      if (!current || !current.access.canAccessResources || current.type !== "knowledge") throw new WorkspaceAccessLost();
-      return current;
-    }, refetchInterval: 1000, refetchIntervalInBackground: true
+  const workspaces = useQuery({
+    queryKey: ["workspaces", userId], enabled: enabled && !blocked, queryFn: () => client.listWorkspaces()
   });
+  const currentWorkspace = workspaces.data?.find(item => item.id === id);
+  const hasCurrentAccess = currentWorkspace?.type === "knowledge" && currentWorkspace.access.canAccessResources;
   const connectors = useCurrentConnectorRead(["source-connector-disclosure", id, userId, blocked ? "cleared" : "active"],
-    enabled && !blocked && !!currentWorkspace.data && !currentWorkspace.error, () => client.listConnectors(id));
+    enabled && !blocked && hasCurrentAccess && !workspaces.error, () => client.listConnectors(id));
   const sources = useQuery({ queryKey: ["sources", id, "list"], enabled: enabled && !blocked,
     queryFn: () => client.listSources(id), refetchInterval: 1000, refetchIntervalInBackground: true });
   const collections = useQuery({ queryKey: ["sources", id, "collections"], enabled: enabled && !blocked,
     queryFn: () => client.listCollections(id), refetchInterval: 1000, refetchIntervalInBackground: true });
   const notes = useQuery({ queryKey: ["sources", id, "notes"], enabled: enabled && !blocked,
     queryFn: () => client.listQuickNotes(id), refetchInterval: 1000, refetchIntervalInBackground: true });
-  const accessLost = currentWorkspace.error instanceof WorkspaceAccessLost ||
+  const accessLost = (workspaces.isSuccess && !hasCurrentAccess) ||
     [connectors.error, sources.error, collections.error, notes.error].some((error) =>
       error instanceof AgentContextApiError && (error.details.code === "FORBIDDEN" || error.details.code === "NOT_FOUND"));
   useEffect(() => {
@@ -80,21 +75,21 @@ export function SourceManagementPanel({ client, workspace, userId, preferredEnro
   if (!workspace.access.canAccessResources) return <section><h2>Knowledge Sources</h2><p>Administrative access does not grant resource access.</p></section>;
   if (blocked || accessLost) return <section><h2>Knowledge Sources</h2><p role="alert">Access changed. Protected content has been cleared.</p>
     <ErrorMessage error={refreshError} /><button disabled={clearing} onClick={() => setBlocked(false)}>Refresh access</button></section>;
-  const error = currentWorkspace.error || connectors.error || sources.error || collections.error || notes.error;
+  const error = workspaces.error || connectors.error || sources.error || collections.error || notes.error;
   if (error) return <section><h2>Knowledge Sources</h2><ErrorMessage error={error} /></section>;
   const active = sources.data?.find((item) => item.id === selected);
-  const permissions = currentWorkspace.data?.access.permissions ?? [];
+  const permissions = currentWorkspace?.access.permissions ?? [];
   return <section><h2>Knowledge Sources</h2>
     <p>Synchronization uses the saved scope and current permissions for the selected source.</p>
     <ErrorMessage error={error} />
     {(connectors.isLoading || sources.isLoading || collections.isLoading || notes.isLoading) && <p>Loading sources...</p>}
-    {connectors.data && sources.data && collections.data && notes.data && currentWorkspace.data && <>
+    {connectors.data && sources.data && collections.data && notes.data && currentWorkspace && <>
       <ConnectorManagement disclosure={disclosure} client={client} workspaceId={id} userId={userId} connectors={connectors.data}
-        sources={sources.data} canCreate={currentWorkspace.data.connectorAccessMode === "independent" &&
-          currentWorkspace.data.access.independentConnectorsAllowed && permissions.includes("connector:update")} refresh={refresh} />
-      {currentWorkspace.data.connectorAccessMode === "independent" && !currentWorkspace.data.access.independentConnectorsAllowed &&
+        sources={sources.data} canCreate={currentWorkspace.connectorAccessMode === "independent" &&
+          currentWorkspace.access.independentConnectorsAllowed && permissions.includes("connector:update")} refresh={refresh} />
+      {currentWorkspace.connectorAccessMode === "independent" && !currentWorkspace.access.independentConnectorsAllowed &&
         <p role="status">Independent connectors are blocked by organisation policy.</p>}
-      {currentWorkspace.data.connectorAccessMode === "managed" && <p>Managed workspaces use resources explicitly shared by the organisation.</p>}
+      {currentWorkspace.connectorAccessMode === "managed" && <p>Managed workspaces use resources explicitly shared by the organisation.</p>}
       <ResourceGroupsPanel ws={id} client={client}/>
       <h3>Sources</h3>
       {sources.data.length === 0 && <p>No sources configured.</p>}
