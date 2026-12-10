@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
-import { closeSync, mkdtempSync, openSync, rmdirSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 
 const root = resolve(import.meta.dirname,"..");
@@ -22,19 +22,23 @@ function build() {
   const candidate = gitHubCandidate();
   const directory = mkdtempSync(join(tmpdir(),"m69e-build-"));
   const archive = join(directory,"candidate.tar");
+  const context = join(directory,"context");
   try {
     git("archive","--format=tar","--output="+archive,candidate);
+    mkdirSync(context);
+    // Docker applies its Dockerfile-specific ignore rules to the extracted local context.
+    execFileSync("tar",["-xf",archive,"-C",context],{ windowsHide: true });
     for (const target of targets) {
-      const context = openSync(archive,"r");
-      try {
-        execFileSync("docker",["build","--file","infra/github-acceptance.Dockerfile","--target",target,
-          "--label",gitHubCandidateLabel+"="+candidate,"--tag","agentcontext-github-"+target+":"+candidate,"-"],
-        { cwd: root,stdio: [context,"inherit","inherit"],windowsHide: true });
-      } finally { closeSync(context); }
+      execFileSync("docker",["build","--file","infra/github-acceptance.Dockerfile","--target",target,
+        "--label",gitHubCandidateLabel+"="+candidate,"--tag","agentcontext-github-"+target+":"+candidate,"."],
+      { cwd: context,stdio: ["ignore","inherit","inherit"],windowsHide: true });
     }
   } finally {
-    rmSync(archive,{ force: true });
-    rmdirSync(directory);
+    const resolved = realpathSync(directory);
+    if (dirname(resolved) !== realpathSync(tmpdir()) || !basename(resolved).startsWith("m69e-build-")) {
+      throw new Error("GitHub image build cleanup path is outside the disposable directory");
+    }
+    rmSync(resolved,{ recursive: true });
   }
 }
 
