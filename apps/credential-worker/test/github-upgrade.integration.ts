@@ -93,7 +93,8 @@ it("upgrades a populated database created by the accepted 010 operator after int
     expect(after?.applied).toEqual([...before.applied,expect.objectContaining({ version: 11,id: "011-github-onboarding",
       checksum: "7c4a933754f94b0666cc59cc598be0b26a2b5c379f47d382577224e1f9e178cc" }),
       expect.objectContaining({ version: 12,id: "012-atlassian-onboarding" }),
-      expect.objectContaining({ version: 13,id: "013-atlassian-operational-authority" })]);
+      expect.objectContaining({ version: 13,id: "013-atlassian-operational-authority" }),
+      expect.objectContaining({ version: 14,id: "014-durable-task-delivery" })]);
     await applyMigrations(f.runtime,clock);
     await verifyFoundation(f.db);
     await validateRecords(f.db);
