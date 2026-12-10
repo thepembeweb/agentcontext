@@ -18,6 +18,14 @@ export function gitHubCandidate() {
   return candidate;
 }
 
+function removeBuildDirectory(directory: string) {
+  const resolved = realpathSync(directory);
+  if (dirname(resolved) !== realpathSync(tmpdir()) || !basename(resolved).startsWith("m69e-build-")) {
+    throw new Error("GitHub image build cleanup path is outside the disposable directory");
+  }
+  rmSync(resolved,{ recursive: true });
+}
+
 function build() {
   const candidate = gitHubCandidate();
   const directory = mkdtempSync(join(tmpdir(),"m69e-build-"));
@@ -33,13 +41,7 @@ function build() {
         "--label",gitHubCandidateLabel+"="+candidate,"--tag","agentcontext-github-"+target+":"+candidate,"."],
       { cwd: context,stdio: ["ignore","inherit","inherit"],windowsHide: true });
     }
-  } finally {
-    const resolved = realpathSync(directory);
-    if (dirname(resolved) !== realpathSync(tmpdir()) || !basename(resolved).startsWith("m69e-build-")) {
-      throw new Error("GitHub image build cleanup path is outside the disposable directory");
-    }
-    rmSync(resolved,{ recursive: true });
-  }
+  } finally { removeBuildDirectory(directory); }
 }
 
 if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) build();
