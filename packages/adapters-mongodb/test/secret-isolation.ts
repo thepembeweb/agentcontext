@@ -238,19 +238,21 @@ try {
   const transaction = <T>(db: typeof github,body: (tx: TransactionContext) => Promise<T>) =>
     runTransaction(db.client,db,{ transactionMS:5000,operationMS:2000,retries:3 },"github-iam-fence-fixture",body,"snapshot",() => {});
   await transaction(ordinaryGitHub,tx => new IamState(tx,organisationId).fence(1));
-  const admitted = Promise.withResolvers<void>(), changed = Promise.withResolvers<void>();
+  let admit!: () => void, change!: () => void;
+  const admitted = new Promise<void>(resolve => { admit = resolve; });
+  const changed = new Promise<void>(resolve => { change = resolve; });
   const stale = assert.rejects(transaction(protectedGitHub,async tx => {
     const state = new IamState(tx,organisationId);
     await state.revision();
-    admitted.resolve();
-    await changed.promise;
+    admit();
+    await changed;
     await state.fence(1);
     assert.fail("A stale protected admission must never commit");
   }),{ code: "conflict" });
   try {
-    await Promise.race([admitted.promise,stale.then(() => assert.fail("Protected admission did not start"))]);
+    await Promise.race([admitted,stale.then(() => assert.fail("Protected admission did not start"))]);
     await transaction(managedGitHub,tx => new IamState(tx,organisationId).fence(1,true));
-  } finally { changed.resolve(); }
+  } finally { change(); }
   await stale;
   await transaction(protectedGitHub,tx => new IamState(tx,organisationId).fence(2));
   await github.collection("secret_material").insertOne(authScope);
