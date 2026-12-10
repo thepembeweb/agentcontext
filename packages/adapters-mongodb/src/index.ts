@@ -25,7 +25,7 @@ export { attribution as attributionSchema, revision as revisionSchema } from "./
 export { IamState, bootstrapIdentity } from "./iam-state";
 export { IamAuthentication, loginThrottle, clearThrottle } from "./iam-auth";
 export { IamPlatform } from "./iam-platform";
-export { WriteBoundary, MongoResourceGroups, MongoAuditEvents } from "./records";
+export { appendAudit, WriteBoundary, MongoResourceGroups, MongoAuditEvents } from "./records";
 export { MongoConnectorMigrations } from "./connector-migration";
 export { fingerprint } from "./schema";
 export { AtlasSearch, lexicalIndex, vectorIndex } from "./atlas-search";
@@ -57,4 +57,4 @@ export async function openRepositories(config: MongoSettings, dependencies: { ia
   } catch (error) { await runtime.close(); throw error; }
 }
 export type { ExecutionUnit } from "./execution-unit";
-export { readAuthorityInterval } from "./execution-history";
+export { readAuthorityInterval, taskConsentContinuity } from "./execution-history";

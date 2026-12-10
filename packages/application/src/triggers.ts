@@ -1,4 +1,4 @@
-import { canChangeTask, canonicalJson, nextTriggerDue, occurrenceKey, taskLimits, taskTriggerId, taskVersionId, triggerLimits, type TaskEvaluation,
+import { canChangeTask, canonicalJson, nextTriggerDue, occurrenceExecutionId, occurrenceKey, taskOccurrenceRunId, taskLimits, taskTriggerId, taskVersionId, triggerLimits, type TaskEvaluation,
   type AgentTaskConfiguration, type ModelJson, type TaskSource, type TriggerDefinition, type TriggerInput, type TriggerOccurrence } from "@agentcontext/domain";
 import type { ExecutionRecord } from "@agentcontext/domain/execution";
 import type { Clock, IdGenerator, TriggerRepository, TriggerState } from "@agentcontext/ports";
@@ -25,8 +25,8 @@ type Dependencies = { repo: TriggerRepository; auth: TriggerAuthority; execution
   observeDispatch(execution: ExecutionRecord, auditId: string): void; wake(): void };
 const projected = (row: TriggerState) => ({ ...row.definition, input: row.versions.at(-1)!.input });
 const actorOf = (t: TriggerDefinition, requestId: string): RequestActor => ({ organisationId: t.organisationId, principalId: t.principalId, requestId });
-const runId = (o: TriggerOccurrence) => "execution-" + o.id;
-const taskRunId = (o: TriggerOccurrence) => "task-run-" + o.id;
+const runId = (o: TriggerOccurrence) => occurrenceExecutionId(o.id);
+const taskRunId = (o: TriggerOccurrence) => taskOccurrenceRunId(o.id);
 const sameConfiguration = (a: AgentTaskConfiguration, b: AgentTaskConfiguration) =>
   canonicalJson(JSON.parse(JSON.stringify(a)) as ModelJson) === canonicalJson(JSON.parse(JSON.stringify(b)) as ModelJson);
 const retryDelayMs = 1000;

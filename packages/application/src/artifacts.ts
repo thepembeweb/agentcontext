@@ -11,12 +11,13 @@ export interface ArtifactSources {
   capture(actor: RequestActor, ws: string, source: ArtifactSource, current: () => boolean): Promise<ArtifactCandidate>;
   guard(actor: RequestActor, ws: string, version: StoredArtifactVersion, current: () => boolean): Promise<() => boolean>;
 }
-interface Dependencies {
+type Dependencies = {
   serializeReport(exact: unknown, format: ReportFormat): ReportDownload;
-  auditDisclosure(event: AuditEvent, current: Guard): Promise<boolean>;
-  repo: ArtifactRepository; storage: ArtifactStorage; sources: ArtifactSources; iam: AuthorisationService;
-  proofCurrent(proof: AuthorisationWriteProof): boolean; generation: number; current(): boolean; clock: Clock; audit: AuditService;
-}
+  auditDisclosure(event: AuditEvent, current: Guard, version: ArtifactVersion): Promise<boolean>;
+  repo: ArtifactRepository; storage: ArtifactStorage; sources: ArtifactSources;
+  generation: number; current(): boolean; clock: Clock; audit: AuditService;
+} & ({ iam: AuthorisationService; proofCurrent(proof: AuthorisationWriteProof): boolean } |
+  { authorize(actor: RequestActor, ws: string, id: string | undefined, manage: boolean): Promise<Guard> });
 const unavailable = () => new PlatformNotFoundError("Artifact unavailable");
 const conflict = () => new PlatformConflictError("Artifact changed, archived or capacity reached");
 const publicVersion = ({ source: _s, provenance: _p, fingerprint: _f, storageRef: _r, ...v }: StoredArtifactVersion) => v;
@@ -35,11 +36,14 @@ export class ArtifactService {
       outcome: action === "artifact:deny" ? "denied" : "failure" }).catch(() => {});
     return unavailable();
   }
-  private async access(actor: RequestActor, workspaceId: string, id: string, session: Guard, manage = false) {
-    const resource = { type: "artifact" as const, workspaceId, id };
+  private async access(actor: RequestActor, workspaceId: string, id: string | undefined, session: Guard, manage = false) {
+    const deps = this.d;
+    const resource = id && { type: "artifact" as const, workspaceId, id };
     const actions = manage ? ["artifact:read","artifact:manage"] as const : ["artifact:read"] as const;
-    const proofs = await Promise.all(actions.map(action => this.d.iam.evaluateWithValidity({ ...actor, workspaceId, resource, action })));
-    const current = () => session() && this.d.current() && proofs.every(p => p.decision.allowed && this.d.proofCurrent(p));
+    const proof = "authorize" in deps ? await deps.authorize(actor,workspaceId,id,manage) : await Promise.all(actions.map(action =>
+      deps.iam.evaluateWithValidity({ ...actor, workspaceId, ...(resource && { resource }), action })))
+      .then(proofs => () => proofs.every(p => p.decision.allowed && deps.proofCurrent(p)));
+    const current = () => session() && deps.current() && proof();
     if (!current()) throw this.diagnostic(actor, workspaceId, "artifact:deny");
     return current;
   }
@@ -104,7 +108,8 @@ export class ArtifactService {
     const proof = await this.d.sources.guard(actor, ws, v, access).catch(() => { throw this.diagnostic(actor, ws, "artifact:deny"); });
     const blob = await this.d.storage.read(v).catch(() => { throw this.diagnostic(actor, ws, "artifact:storage"); });
     if (blob.status !== "available") throw this.diagnostic(actor, ws, "artifact:storage");
-    const current = () => access() && proof() && blob.current();
+    const fresh = "authorize" in this.d ? await this.d.sources.guard(actor,ws,v,access) : proof;
+    const current = () => access() && proof() && fresh() && blob.current();
     if (!current()) throw this.diagnostic(actor, ws, "artifact:deny");
     return { data: { kind: a.kind, version: publicVersion(v), provenance: v.provenance, content: JSON.parse(blob.text) as ModelJson }, current };
   }
@@ -123,7 +128,7 @@ export class ArtifactService {
     const event = this.d.audit.createEvent({ organisationId: actor.organisationId, workspaceId: ws, actorId: actor.principalId,
       requestId: actor.requestId, action: "artifact:export", outcome: "success", resourceType: "artifact", resourceId: id,
       metadata: { revisionId: String(version), exportFormat: format, correlationId: await sha256(actor.requestId) } });
-    const committed = await this.d.auditDisclosure(event, read.current).catch(() => false);
+    const committed = await this.d.auditDisclosure(event, read.current, read.data.version).catch(() => false);
     if (!committed || !read.current()) throw unavailable();
     return { data, current: read.current };
   }
@@ -159,8 +164,7 @@ export class ArtifactService {
     return { data: selected.map(publicVersion), current };
   }
   async list(actor: RequestActor, ws: string, after: string | undefined, session: Guard) {
-    const base = await this.d.iam.evaluateWithValidity({ ...actor, workspaceId: ws, action: "artifact:read" });
-    const membership = () => session() && this.d.current() && base.decision.allowed && this.d.proofCurrent(base);
+    const membership = await this.access(actor,ws,undefined,session);
     if (!membership()) throw this.diagnostic(actor, ws, "artifact:deny");
     const candidates = this.d.repo.list(this.scope(actor, ws)).sort((a,b) => a.id < b.id ? -1 : 1);
     const items: Awaited<ReturnType<ArtifactService["inspect"]>>["data"][] = [], guards = [membership];

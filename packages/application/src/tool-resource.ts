@@ -24,7 +24,8 @@ export async function toolResourceScope(execution: ExecutionRecord, definition: 
   if (!connector || connector.status !== "active" || connector.id !== binding.connectorId) throw new ToolGatewayError("SHARE_UNAVAILABLE");
   if (!matchesConnectorOwner(workspace, connector.ownership)) throw new ToolGatewayError("CONNECTOR_MODE");
   if (connector.provider === "github" && execution.trigger) throw new ToolGatewayError("CONNECTOR_PERMISSION");
-  if (protectedProvider ? connector.provider !== protectedProvider || !!execution.trigger ||
+  const protectedTask = protectedProvider === "aws" && !!execution.background;
+  if (protectedProvider ? connector.provider !== protectedProvider || !!execution.trigger && !protectedTask ||
     (protectedProvider !== "aws" && dirs.connectors.syntheticConnection(connector.id)) : !dirs.connectors.syntheticConnection(connector.id)) {
     throw new ToolGatewayError("CONNECTOR_PERMISSION");
   }
@@ -50,7 +51,7 @@ export async function toolResourceScope(execution: ExecutionRecord, definition: 
   const background = execution.trigger && dirs.backgroundVersion?.(execution);
   if (execution.trigger && !background) throw new ToolGatewayError("CONNECTOR_PERMISSION");
   const backgroundChecks = await Promise.all((background?.bindings ?? []).filter(b => b.connectorId === connector.id).map(async b => ({
-    binding: b, current: await dirs.governance.background({ principalId: execution.principalId, organisationId: execution.organisationId,
+    binding: b, current: protectedTask ? () => ctx.current() : await dirs.governance.background({ principalId: execution.principalId, organisationId: execution.organisationId,
       requestId: execution.correlationId }, workspace.id, connector.id, { ...background!.input, ...b }, b, () => ctx.current())
   })));
   const consentIds = new Set<string>();

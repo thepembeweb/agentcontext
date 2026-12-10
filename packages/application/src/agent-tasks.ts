@@ -12,7 +12,7 @@ type Current = () => boolean;
 const unavailable = () => new PlatformNotFoundError("Task unavailable");
 type Command = TaskPrecondition & ({ action: "pause" | "resume" | "cancel" } | { action: "version"; confirmed: true; configuration: unknown });
 
-function taskOf(row: TriggerState): AgentTask {
+export function taskOf(row: TriggerState): AgentTask {
   const t = row.definition, task = row.task!;
   return {
     id: task.id, organisationId: t.organisationId, workspaceId: t.workspaceId, ownerId: t.ownerId,

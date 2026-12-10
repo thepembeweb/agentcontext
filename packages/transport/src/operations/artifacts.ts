@@ -2,13 +2,9 @@ import { apiContract } from "@agentcontext/contracts";
 import type { Handler, TransportDependencies, TransportRequest } from "../index";
 import { executionMutationActor, invalid, parseExecutionBody } from "../validation";
 
-export function artifactOperations(deps: Pick<TransportDependencies, "investigationContext">) {
-  async function context(request: TransportRequest, mutation = false) {
-    const { artifacts, authentication } = await deps.investigationContext();
-    if (mutation) return { artifacts, ...await executionMutationActor(request, authentication) };
-    const { user, current } = await authentication.observationSession(request.sessionToken ?? "");
-    return { artifacts, current, actor: { principalId: user.id, organisationId: user.organisationId, requestId: request.requestId } };
-  }
+export function artifactHandlers(context: (request: TransportRequest, mutation?: boolean) =>
+  Promise<{ artifacts: Awaited<ReturnType<TransportDependencies["investigationContext"]>>["artifacts"];
+    actor: { principalId: string; organisationId: string; requestId: string }; current(): boolean }>) {
   const reply = (status: number, read: { data: unknown; current(): boolean }, sessionCurrent: () => boolean) =>
     ({ status, body: { data: read.data }, sessionCurrent, disclosureCurrent: read.current });
   return {
@@ -55,4 +51,13 @@ export function artifactOperations(deps: Pick<TransportDependencies, "investigat
       return reply(200, await artifacts.archive(actor, p.data.id, p.data.artifactId, b.data.expectedRevision, b.data.generation, current), current);
     }
   } satisfies Record<"listArtifacts" | "captureArtifact" | "inspectArtifact" | "listArtifactVersions" | "readArtifactVersion" | "exportArtifactVersion" | "archiveArtifact", Handler>;
+}
+
+export function artifactOperations(deps: Pick<TransportDependencies, "investigationContext">) {
+  return artifactHandlers(async (request,mutation) => {
+    const { artifacts, authentication } = await deps.investigationContext();
+    if (mutation) return { artifacts, ...await executionMutationActor(request, authentication) };
+    const { user, current } = await authentication.observationSession(request.sessionToken ?? "");
+    return { artifacts, current, actor: { principalId: user.id, organisationId: user.organisationId, requestId: request.requestId } };
+  });
 }

@@ -1,5 +1,6 @@
 import { artifactIdPattern, artifactLimits, type ArtifactScope } from "@agentcontext/domain";
 import type { ArtifactStorage, Clock, ContentIdentity, PublishArtifactContent } from "@agentcontext/ports";
+import type { TransactionContext } from "./transaction";
 import type { MongoInfrastructure } from "./connection";
 import { decode, fingerprint } from "./schema";
 import { fail } from "./errors";
@@ -69,11 +70,21 @@ export class MongoArtifactUploads implements ArtifactStorage {
     return publish => ready && publish() ? "committed" : "unavailable";
   }
 
-  async cleanup(limit: number, dryRun = true) {
+  async cleanup(limit: number, dryRun = true, authorize?: (tx: TransactionContext) => Promise<() => boolean>) {
     if (!Number.isSafeInteger(limit) || limit < 1 || limit > 64) fail("invalid_input");
     const now = this.clock.now().toISOString();
-    const docs = await this.runtime.transaction("artifact-cleanup-preview",tx => tx.collection("task_uploads").page({
-      ...this.scope,checkAt: { $type: "string",$lte: now } },{ checkAt: 1,id: 1 },limit,"upload_cleanup_due"));
+    const permit = async (tx: TransactionContext) => {
+      const current = await authorize?.(tx) ?? (() => true);
+      if (!current()) fail("not_found");
+      return current;
+    };
+    const docs = await this.runtime.transaction("artifact-cleanup-preview",async tx => {
+      const current = await permit(tx);
+      const rows = await tx.collection("task_uploads").page({
+        ...this.scope,checkAt: { $type: "string",$lte: now } },{ checkAt: 1,id: 1 },limit,"upload_cleanup_due");
+      if (!current()) fail("not_found");
+      return rows;
+    });
     const summary = { candidates: docs.length, removed: 0, deferred: 0 };
     if (dryRun) return summary;
     for (const doc of docs) {
@@ -81,6 +92,7 @@ export class MongoArtifactUploads implements ArtifactStorage {
       if (row.phase === "referenced" || row.id !== fingerprint(ref)) fail("invalid_record");
       const key = { ...this.scope,id: row.id };
       const claim = await this.runtime.transaction("artifact-cleanup-claim",async tx => {
+        const current = await permit(tx);
         // Publication serializes on this same row, including when metadata did not exist at scan time.
         const result = await tx.collection("task_uploads").updateOne({ ...key,phase: row.phase,epoch: row.epoch,checkAt: row.checkAt },
           { $set: { phase: "collecting",checkAt: this.nextCheck() },$inc: { epoch: 1 } });
@@ -88,13 +100,18 @@ export class MongoArtifactUploads implements ArtifactStorage {
         const referenced = await tx.collection("task_artifacts").findOne({ ...this.scope,id: ref.artifactId,
           versions: { $elemMatch: { version: ref.version,digest: ref.digest } } });
         if (referenced) fail("invalid_record");
+        if (!current()) fail("not_found");
         return true;
       });
       if (!claim) { summary.deferred++; continue; }
       const held = { ...key,phase: "collecting",epoch: row.epoch+1 };
       // Check ownership AFTER selecting an exact S3 version. A delayed delete can never target a later upload.
       const version = await this.store.currentObjectVersion(ref);
-      if (!await this.runtime.transaction("artifact-cleanup-fence",tx => tx.collection("task_uploads").findOne(held))) {
+      const current = await this.runtime.transaction("artifact-cleanup-fence",async tx => {
+        const permission = await permit(tx);
+        return await tx.collection("task_uploads").findOne(held) ? permission : () => false;
+      });
+      if (!current()) {
         summary.deferred++; continue;
       }
       if (version) await this.store.removeObjectVersion(ref,version);

@@ -63,6 +63,8 @@ export interface TriggerSchedulePhase {
   firstDue: string;
   closedAt: string | null;
 }
+export const occurrenceExecutionId = (occurrenceId: string) => "execution-" + occurrenceId;
+export const taskOccurrenceRunId = (occurrenceId: string) => "task-run-" + occurrenceId;
 export function occurrenceKey(t: TriggerDefinition, identity: string) {
   return JSON.stringify([t.organisationId, t.workspaceId, t.generation, t.id, t.version, identity]);
 }

@@ -1,5 +1,5 @@
 import type { LambdaWindow } from "./lambda-tools";
-import type { awsRegions } from "./aws-connector";
+import type { awsSetupRegions } from "./aws-connector";
 
 export const taskMetrics = ["lambda.duration.p95", "lambda.errorRate"] as const;
 export type TaskMetric = typeof taskMetrics[number];
@@ -26,7 +26,7 @@ export interface TaskEvidenceReference {
   ref: string;
   invocationId: string | null;
   resourceId: string;
-  region: typeof awsRegions[number];
+  region: typeof awsSetupRegions[number];
   window: LambdaWindow | null;
   observedAt: string;
 }
@@ -70,7 +70,7 @@ export interface NotificationIntent {
   createdAt: string;
 }
 export const deliveryStatuses = ["pending", "deferred", "delivering", "retry_scheduled", "delivered", "blocked", "failed"] as const;
-export const deliveryReasons = ["AUTHORITY_UNAVAILABLE", "DESTINATION_UNAVAILABLE", "DELIVERY_UNAVAILABLE"] as const;
+export const deliveryReasons = ["AUTHORITY_UNAVAILABLE", "DESTINATION_UNAVAILABLE", "DELIVERY_UNAVAILABLE", "DELIVERY_EXPIRED"] as const;
 export interface NotificationDelivery {
   id: string;
   notificationId: string;

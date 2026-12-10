@@ -38,7 +38,8 @@ it("installs knowledge 004 over populated 001â€“003 without changing their 
       expect.objectContaining({ version: 10,id: "010-durable-tasks-and-artifacts",checksum: "1c1ab012d43df156c7bc65190f7661918000cf91bff77c845081f5bd871b3dee" }),
       expect.objectContaining({ version: 11,id: "011-github-onboarding",checksum: "7c4a933754f94b0666cc59cc598be0b26a2b5c379f47d382577224e1f9e178cc" }),
       expect.objectContaining({ version: 12,id: "012-atlassian-onboarding" }),
-      expect.objectContaining({ version: 13,id: "013-atlassian-operational-authority" })]);
+      expect.objectContaining({ version: 13,id: "013-atlassian-operational-authority" }),
+      expect.objectContaining({ version: 14,id: "014-durable-task-delivery" })]);
     await f.db.collection("knowledge_notes").insertOne({ schemaVersion: 2 });
     await expect(validateRecords(f.db)).rejects.toMatchObject({ code: "unsupported_schema" });
   } finally { await f.close(); }

@@ -25,7 +25,7 @@ export function RunInspector({
   client: AgentContextApiClient;
   ws: string;
   initial: RunSummary;
-  mode: "mock" | "simulated" | "live";
+  mode: "mock" | "simulated" | "live" | "durable";
   evaluate?: ((id:string)=>void) | undefined;
 }) {
   const first = useRef(initial).current;
@@ -138,7 +138,7 @@ export function RunInspector({
       if (!live()) return;
       try {
         const cursor = latest.current.events.at(-1)?.eventId;
-        if (mode === "mock") consume(await client.runEvents(ws, first.id, cursor, controller.signal));
+        if (mode === "mock" || mode === "durable") consume(await client.runEvents(ws, first.id, cursor, controller.signal));
         else await client.streamRun(ws, first.id, cursor, controller.signal, consume);
         if (!live()) return;
         if (finished(latest.current.run.status) && !hasMore) {
@@ -146,7 +146,7 @@ export function RunInspector({
           return;
         }
         if (mode === "simulated") throw new Error("Connection interrupted");
-        timer = setTimeout(() => void connect(), 200);
+        timer = setTimeout(() => void connect(), mode === "durable" ? 1000 : 200);
       } catch (e) {
         if (!live()) return;
         if (denied(e)) {
@@ -213,7 +213,7 @@ export function RunInspector({
         <div className="page-heading">
           <h3>Your question</h3>
           <span>
-            {mode === "mock" ? "Browser replay" : mode === "live" ? "Live execution" : "Simulated graph"} · Profile v{run.profileVersion}
+            {mode === "durable" ? "Background execution" : mode === "mock" ? "Browser replay" : mode === "live" ? "Live execution" : "Simulated graph"} · Profile v{run.profileVersion}
           </span>
         </div>
         <p>{question || "Checking access to the original question…"}</p>
@@ -233,7 +233,7 @@ export function RunInspector({
           </p>
         )}
         {run.status === "waiting-human" && <p>Awaiting an independent decision. The proposed tool is paused. Review its status in Executions.</p>}
-        {!finished(run.status) && (
+        {mode !== "durable" && !finished(run.status) && (
           <button disabled={cancelBusy || !!run.cancellationRequestedAt} onClick={() => void cancel()}>
             Request cancellation
           </button>

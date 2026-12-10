@@ -53,11 +53,12 @@ function read(key: string): Stored {
   } catch { return { references: [] }; }
 }
 
-export function TaskConversation({ client, ws, storageKey, mode, consent, ...surface }: {
+export function TaskConversation({ client, ws, storageKey, mode, durable, consent, ...surface }: {
   client: AgentContextApiClient;
   ws: string;
   storageKey: string;
   mode: "mock" | "simulated";
+  durable?: boolean | undefined;
   consent(): void;
 } & ({
   profile: string; agentName: string; investigator: boolean; canInvestigate: boolean;
@@ -298,10 +299,10 @@ export function TaskConversation({ client, ws, storageKey, mode, consent, ...sur
       {reviewed && (stillEligible ? <>
         <h4>{reviewed.request.configuration.name}</h4>
         <p role="status">Review ready.</p>
-        <TaskConfigurationDetails {...reviewed.receipt} configuration={reviewed.request.configuration} mode={mode} agentName={agentName}
+        <TaskConfigurationDetails {...reviewed.receipt} configuration={reviewed.request.configuration} mode={durable ? "durable" : mode} agentName={agentName}
           question={reviewed.receipt.executionInput.investigation.question} procedure={reviewed.receipt.executionInput.investigation.taskInstructions} />
         <div className="actions">
-          <button type="button" onClick={event => { if (event.nativeEvent.isTrusted) confirm(true); }}>Confirm and activate</button>
+          {!durable && <button type="button" onClick={event => { if (event.nativeEvent.isTrusted) confirm(true); }}>Confirm and activate</button>}
           <button type="button" className="secondary" onClick={event => { if (event.nativeEvent.isTrusted) confirm(false); }}>Save task as draft</button>
         </div>
       </> : <p role="status">The reviewed profile or consent is unavailable. Edit and review the current configuration.</p>)}

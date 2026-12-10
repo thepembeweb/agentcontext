@@ -307,6 +307,21 @@ export class AgentContextApiClient {
     if (response.status !== 201) throw new AgentContextApiError(ApiError.parse(response.body));
     return response.body.data;
   }
+  async reviewTaskBackground(id: string, taskId: string, body: z.infer<typeof apiContract.reviewTaskBackground.body>, signal?: AbortSignal) {
+    const response = await this.client.reviewTaskBackground({ params: { id, taskId }, body, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async confirmTaskBackground(id: string, taskId: string, body: z.infer<typeof apiContract.confirmTaskBackground.body>, signal?: AbortSignal) {
+    const response = await this.client.confirmTaskBackground({ params: { id, taskId }, body, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+  async revokeTaskBackground(id: string, taskId: string, body: z.infer<typeof apiContract.revokeTaskBackground.body>, signal?: AbortSignal) {
+    const response = await this.client.revokeTaskBackground({ params: { id, taskId }, body, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
   async getTask(id: string, taskId: string, signal?: AbortSignal) {
     const response = await this.client.getTask({ params: { id, taskId }, ...(signal && { fetchOptions: { signal } }) });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));

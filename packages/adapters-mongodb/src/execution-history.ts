@@ -1,4 +1,4 @@
-import { permitsCredential,type Organisation } from "@agentcontext/domain";
+import { permitsCredential,type CompositionSnapshot,type Organisation } from "@agentcontext/domain";
 import { BSON } from "mongodb";
 import { IamState } from "./iam-state";
 import { fail } from "./errors";
@@ -9,9 +9,12 @@ import type { TransactionContext } from "./transaction";
 
 function pinOf(row: ExecutionRow) {
   return fingerprint([row.organisationId,row.workspaceId,row.principalId,row.sessionId,row.executionId,row.simulationGeneration,
-    "agent:execute",row.authorityRevision,row.authorityRole,row.authorityUntil,row.dependencyPin,row.value.compositionSnapshot]);
+    ...(row.value.background ? [row.value.background] : []),"agent:execute",row.authorityRevision,row.authorityRole,row.authorityUntil,row.dependencyPin,row.value.compositionSnapshot]);
 }
-function relevant(row: ExecutionRow, change: Row<"iam_changes">): "interrupted" | "unproven" | null {
+type AuthoritySubject = Pick<ExecutionRow,"workspaceId"|"principalId"|"sessionId"|"authorityRole"> & {
+  value: { compositionSnapshot: CompositionSnapshot; agentProfileId: string };
+};
+function relevant(row: AuthoritySubject, change: Row<"iam_changes">, background: boolean): "interrupted" | "unproven" | null {
   if (change.workspaceId && change.workspaceId !== row.workspaceId || change.principalId && change.principalId !== row.principalId ||
       change.sessionId && change.sessionId !== row.sessionId || change.subjectRole && change.subjectRole !== row.authorityRole) return null;
   if (change.grantEffect) {
@@ -26,6 +29,7 @@ function relevant(row: ExecutionRow, change: Row<"iam_changes">): "interrupted" 
     // Prior effective grants may have provided an alternative allow.
     return change.operation === "resource-grant:remove" && change.grantEffect === "allow" ? "unproven" : null;
   }
+  if (background && ["session:revoke","password:change","password:reset"].includes(change.operation)) return null;
   if (["membership:remove","workspace:archive","session:revoke","password:change","password:reset"].includes(change.operation)) return "interrupted";
   if (change.connectorPolicyChange) {
     if (!row.value.compositionSnapshot.connectorBindings.length) return null;
@@ -60,7 +64,7 @@ export async function scanExecutionHistory(tx: TransactionContext,row: Execution
   const previous = { scanned: cursor.scanned,watermark: cursor.watermark,outcome: cursor.outcome };
   if (cursor.outcome === "complete" && cursor.watermark < current) { cursor.outcome = "pending"; cursor.watermark = current; }
   if (cursor.outcome !== "pending") return cursor;
-  const page = await readAuthorityInterval(tx,row.organisationId,cursor.scanned,cursor.watermark,limit,change => relevant(row,change));
+  const page = await readAuthorityInterval(tx,row.organisationId,cursor.scanned,cursor.watermark,limit,change => relevant(row,change,!!row.value.background));
   cursor.scanned = page.scanned;
   cursor.outcome = page.outcome;
   const validated = decode("exec_continuity",cursor);
@@ -68,6 +72,14 @@ export async function scanExecutionHistory(tx: TransactionContext,row: Execution
   else if (!(await tx.collection("exec_continuity").replaceOne({ ...filter,...previous,pinHash },validated)).matchedCount) fail("conflict");
   return validated;
 }
+/** Consent continuity uses the same resource and principal classifier as execution recovery. */
+export async function taskConsentContinuity(tx: TransactionContext, actor: import("./schema").Attribution,
+  compositionSnapshot: CompositionSnapshot, authorityRole: ExecutionRow["authorityRole"], start: number, end: number) {
+  const subject = { ...actor,authorityRole,value: { compositionSnapshot, agentProfileId: compositionSnapshot.agentProfileId } };
+  const result = await readAuthorityInterval(tx,actor.organisationId,start,end,64,change => relevant(subject,change,true));
+  return result.outcome === "complete";
+}
+
 /** Internal consumer supplies a server-owned interval and dependency classifier. Every raw revision is visited in order. */
 export async function readAuthorityInterval(tx: TransactionContext,organisationId: string,start: number,watermark: number,limit: number,
   classify: (change: Row<"iam_changes">) => "interrupted" | "unproven" | null) {

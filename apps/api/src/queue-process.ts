@@ -1,3 +1,4 @@
+import { deliverBackgroundNotification } from "./task-background-delivery";
 import { rejectQaMode } from "./qa-environment";
 import { randomUUID } from "node:crypto";
 import { resolve } from "node:path";
@@ -81,6 +82,8 @@ async function main() {
     event("suspension_ready",{ slots: config.suspensionConcurrency,candidates: config.suspensionCandidates });
     const loops = [serve(config.concurrency,shutdown.signal,config.backoffMs,() => consumeOne(worker,shutdown.signal),event),
       serve(1,shutdown.signal,config.suspensionIntervalMs,() => reconcileSuspensions(worker,shutdown.signal),event)];
+    if (execution.background && runtime.environment !== "production") loops.push(
+      serve(1,shutdown.signal,config.backoffMs,() => deliverBackgroundNotification(runtime,execution),event));
     try { await Promise.all(loops); } finally { shutdown.abort(); await Promise.allSettled(loops); }
   } finally {
     shutdown.abort();

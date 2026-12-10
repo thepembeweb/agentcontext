@@ -1069,6 +1069,7 @@ for (const mode of ["mock", "simulated"] as const) {
         "configureScout", "inspectScout",
         "listTriggers", "getTriggerOptions", "createTrigger", "getTrigger", "versionTrigger", "changeTriggerLifecycle", "listTriggerOccurrences", "simulateTriggerWebhook",
         "getTaskOptions", "recoverTaskCreation", "listTasks", "reviewTask", "createTask", "getTask", "listTaskVersions", "versionTask", "changeTaskLifecycle", "runTaskNow", "listTaskRuns", "simulateTaskWebhook",
+        "reviewTaskBackground", "confirmTaskBackground", "revokeTaskBackground",
         "listTaskNotifications", "getTaskNotification", "markTaskNotificationRead", "getInteractionDestination", "createNotificationConversation", "listConversationNotifications", "deleteNotificationConversation",
         "listAgentDatasets", "createAgentDataset", "listAgentDatasetVersions", "createAgentDatasetVersion", "submitAgentEvaluation", "listAgentEvaluations", "getAgentEvaluation", "compareAgentEvaluations",
         "health", "login", "logout", "currentUser", "changePassword", "listAgents", "getAgent", "createAgent", "resetDemo",
@@ -1117,6 +1118,9 @@ for (const mode of ["mock", "simulated"] as const) {
         "convertRefinementSession", "cancelRefinementSession"
       ] satisfies Operation[];
       expect(coverage.sort()).toEqual(Object.keys(apiContract).sort());
+      for (const operation of ["reviewTaskBackground", "confirmTaskBackground", "revokeTaskBackground"] as const) {
+        await check(operation, 404, { id: "workspace-checkout", taskId: "task-unavailable", body: "{}" });
+      }
       await check("getRepositoryInvestigation", 401);
       await check("getProtectedPublicationProjection", 401, { id: "workspace-checkout", reviewId: "none" });
       const health = await check("health", 200);

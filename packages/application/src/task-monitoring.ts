@@ -1,6 +1,6 @@
 import { investigationObjective, investigationWindows, sha256, taskConditionMetrics, type AgentTaskConfiguration, type NotificationIntent,
   type TaskCondition, type TaskConditionState, type TaskEvaluation, type TaskEvidenceReference, type TaskMetricObservation,
-  type TaskPredicate, type TaskRunReservation, type TriggerVersion } from "@agentcontext/domain";
+  taskVersionId, type TaskPredicate, type TaskRunReservation, type TriggerVersion } from "@agentcontext/domain";
 import type { ExecutionRecord } from "@agentcontext/domain/execution";
 import type { TriggerState } from "@agentcontext/ports";
 import { ExecutionNotFoundError, ExecutionProfileUnavailableError, type ExecutionService } from "./execution-service";
@@ -105,52 +105,61 @@ export class TaskMonitoring {
         failure = "EVIDENCE_UNAVAILABLE";
       }
     }
-    const evaluation = evaluateTaskCondition(config.condition, evidence, now, failure);
-    const stored = task.monitoring ??= { states: {}, evaluations: {}, intents: [] };
-    const previous = stored.states[run.taskVersionId];
-    const state: TaskConditionState = previous ?? { taskVersionId: run.taskVersionId, previous: {}, definitive: null, episodeId: null,
-      firstMatchAt: null, lastEvaluationAt: now, lastIntentAt: null, lastNotificationId: null };
-    const transition = evaluation.verdict === "match" && state.definitive !== "match";
-    const firstMatch = state.firstMatchAt === null;
-    state.lastEvaluationAt = now;
-    for (const metric of new Set(taskConditionMetrics(config.condition))) {
-      const samples = evidence.observations.filter(sample => sample.metric === metric);
-      if (samples.length === 1) state.previous[metric] = samples[0]!;
-    }
-    if (evaluation.verdict === "match") {
-      state.firstMatchAt ??= now;
-      if (transition) {
-        state.episodeId = run.occurrenceId;
-        evaluation.transition = "entered_match";
-      }
-      state.definitive = "match";
-    } else if (evaluation.verdict === "no-match") {
-      if (state.definitive !== "no-match") evaluation.transition = state.definitive === "match" ? "left_match" : "initial_no_match";
-      state.definitive = "no-match";
-      state.episodeId = null;
-    }
-    evaluation.episodeId = state.episodeId;
-    const policy = config.notificationPolicy;
-    let intent: NotificationIntent | undefined;
-    if (evaluation.verdict === "match" && policy.kind !== "none") {
-      const key = policy.kind === "first_match" ? (firstMatch ? "first" : null) :
-        policy.kind === "on_transition" ? (transition ? state.episodeId : null) :
-        policy.kind === "recurring_report" ? (run.source === "schedule" ? run.occurrenceId : null) :
-        (!state.lastIntentAt || Date.parse(now) - Date.parse(state.lastIntentAt) >= policy.cooldownMinutes * 60_000 ? run.occurrenceId : null);
-      if (key) {
-        const id = "notice-" + await sha256(JSON.stringify([t.organisationId, t.workspaceId, t.generation, run.taskVersionId, policy.kind, key]));
-        intent = { id, generation: t.generation, organisationId: t.organisationId, workspaceId: t.workspaceId, recipientId: t.ownerId,
-          agentProfileId: config.trigger.agentProfileId, taskId: task.id, taskVersionId: run.taskVersionId, taskRunId: run.id,
-          occurrenceId: run.occurrenceId, executionId: e.id, destination: policy.destination, evidence: evaluation.evidence, verdict: "match",
-          content: policy.kind === "recurring_report" ? "The scheduled Lambda report is ready." : "The task's monitoring condition matched.", createdAt: now };
-        stored.intents.push(intent);
-        state.lastIntentAt = now;
-        state.lastNotificationId = id;
-        evaluation.notificationId = id;
-      }
-    }
-    stored.states[run.taskVersionId] = state;
-    stored.evaluations[run.id] = evaluation;
-    return { evaluation, authorised, complete: config.stopRule.kind === "after_match" && !!intent };
+    return { ...await settleTaskCondition(row,run,e.id,now,evidence,failure),authorised };
   }
+}
+
+/** Apply the shared condition, episode and notification transition to the caller's fenced task aggregate. */
+export async function settleTaskCondition(row: TriggerState, run: TaskRunReservation, executionId: string, now: string,
+  evidence: MonitoringEvidence = unavailable, failure?: TaskEvaluation["reason"]) {
+  const task = row.task!, t = row.definition;
+  const config = task.versions.find((_version,index) => taskVersionId(task.id,index+1) === run.taskVersionId)?.configuration;
+  if (!config) throw new PlatformNotFoundError("Task version unavailable");
+  const evaluation = evaluateTaskCondition(config.condition, evidence, now, failure);
+  const stored = task.monitoring ??= { states: {}, evaluations: {}, intents: [] };
+  const previous = stored.states[run.taskVersionId];
+  const state: TaskConditionState = previous ?? { taskVersionId: run.taskVersionId, previous: {}, definitive: null, episodeId: null,
+    firstMatchAt: null, lastEvaluationAt: now, lastIntentAt: null, lastNotificationId: null };
+  const transition = evaluation.verdict === "match" && state.definitive !== "match";
+  const firstMatch = state.firstMatchAt === null;
+  state.lastEvaluationAt = now;
+  for (const metric of new Set(taskConditionMetrics(config.condition))) {
+    const samples = evidence.observations.filter(sample => sample.metric === metric);
+    if (samples.length === 1) state.previous[metric] = samples[0]!;
+  }
+  if (evaluation.verdict === "match") {
+    state.firstMatchAt ??= now;
+    if (transition) {
+      state.episodeId = run.occurrenceId;
+      evaluation.transition = "entered_match";
+    }
+    state.definitive = "match";
+  } else if (evaluation.verdict === "no-match") {
+    if (state.definitive !== "no-match") evaluation.transition = state.definitive === "match" ? "left_match" : "initial_no_match";
+    state.definitive = "no-match";
+    state.episodeId = null;
+  }
+  evaluation.episodeId = state.episodeId;
+  const policy = config.notificationPolicy;
+  let intent: NotificationIntent | undefined;
+  if (evaluation.verdict === "match" && policy.kind !== "none") {
+    const key = policy.kind === "first_match" ? (firstMatch ? "first" : null) :
+      policy.kind === "on_transition" ? (transition ? state.episodeId : null) :
+      policy.kind === "recurring_report" ? (run.source === "schedule" ? run.occurrenceId : null) :
+      (!state.lastIntentAt || Date.parse(now) - Date.parse(state.lastIntentAt) >= policy.cooldownMinutes * 60_000 ? run.occurrenceId : null);
+    if (key) {
+      const id = "notice-" + await sha256(JSON.stringify([t.organisationId, t.workspaceId, t.generation, run.taskVersionId, policy.kind, key]));
+      intent = { id, generation: t.generation, organisationId: t.organisationId, workspaceId: t.workspaceId, recipientId: t.ownerId,
+        agentProfileId: config.trigger.agentProfileId, taskId: task.id, taskVersionId: run.taskVersionId, taskRunId: run.id,
+        occurrenceId: run.occurrenceId, executionId, destination: policy.destination, evidence: evaluation.evidence, verdict: "match",
+        content: policy.kind === "recurring_report" ? "The scheduled Lambda report is ready." : "The task's monitoring condition matched.", createdAt: now };
+      stored.intents.push(intent);
+      state.lastIntentAt = now;
+      state.lastNotificationId = id;
+      evaluation.notificationId = id;
+    }
+  }
+  stored.states[run.taskVersionId] = state;
+  stored.evaluations[run.id] = evaluation;
+  return { evaluation, intent, complete: config.stopRule.kind === "after_match" && !!intent };
 }

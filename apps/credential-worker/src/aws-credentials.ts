@@ -231,7 +231,7 @@ export class AwsCredentialActionWorker {
         if (phase === "issue") unconfirmedIssue = false;
         check(active);
         if (!row.aws || !row.authorityPin || row.credential.connectorId !== action.connectorId ||
-          row.use.purpose !== "interactive" || row.use.region !== resource.region || row.use.providerResourceId !== resource.resourceId ||
+          (row.use.purpose !== "interactive" && (!sdk || row.use.purpose !== "background")) || row.use.region !== resource.region || row.use.providerResourceId !== resource.resourceId ||
           row.use.capability !== capability || row.aws.workloadRoleId !== this.config.workloadRoleId ||
           row.aws.workloadPrincipal !== this.config.workloadPrincipal || this.clock.now().getTime() >= row.validUntil) {
           throw new SecretFailure("access-denied");

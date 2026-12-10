@@ -1,5 +1,5 @@
 import { taskLimits, taskMonitoringLimits, type AuditEvent, type ConversationNotificationMessage,
-  type NotificationConversation } from "@agentcontext/domain";
+  type NotificationConversation, type NotificationIntent } from "@agentcontext/domain";
 import type { NotificationProgress, TaskNotificationRepository } from "@agentcontext/ports";
 import type { TransactionContext } from "./transaction";
 import { appendAudit } from "./records";
@@ -11,10 +11,25 @@ const terminal = (status: NotificationProgress["delivery"]["status"]) => ["deliv
 
 /** Within a fenced owner transaction. Conversation messages hold references only. */
 export class MongoTaskNotifications implements TaskNotificationRepository {
+  private readonly expiries = new Map<string,string>();
   private readonly progress = new Map<string, NotificationProgress>();
   private readonly conversations = new Map<string, NotificationConversation>();
   private readonly inserted = new Map<string, Row<"task_messages">>();
   private constructor(private readonly tx: TransactionContext, private readonly owner: TaskOwner) {}
+
+  static async due(tx: TransactionContext, now: string) {
+    const [doc] = await tx.collection("task_deliveries").page({ dueAt: { $type: "string",$lte: now } },{ dueAt: 1,id: 1 },1,"due_task_delivery");
+    return doc ? decode("task_deliveries",doc) : null;
+  }
+
+  /** Reserve a due item in the same transaction as the condition and intent. */
+  static async stage(tx: TransactionContext, intent: NotificationIntent, value: NotificationProgress, expiresAt: string) {
+    const owner = captureTaskOwner({ organisationId: intent.organisationId,workspaceId: intent.workspaceId,
+      ownerId: intent.recipientId,generation: intent.generation });
+    if (value.delivery.status !== "pending" || value.delivery.notificationId !== intent.id || value.readAt !== null) fail("invalid_input");
+    await tx.collection("task_deliveries").insertOne(decode("task_deliveries",{
+      ...owner,schemaVersion: 1,id: intent.id,revision: 1,delivery: value.delivery,readAt: null,expiresAt,dueAt: intent.createdAt }));
+  }
 
   static async open(tx: TransactionContext, owner: TaskOwner, time: { now(): number; elapsed(): number }) {
     const scope = captureTaskOwner(owner);
@@ -41,6 +56,7 @@ export class MongoTaskNotifications implements TaskNotificationRepository {
           } else {
             const row = decode(collection,doc), due = row.delivery.nextAttemptAt;
             cursor = row.id;
+            if (row.expiresAt) repo.expiries.set(row.id,row.expiresAt);
             repo.progress.set(row.id,{ revision: row.revision,delivery: row.delivery,readAt: row.readAt,
               retryAfterElapsed: row.delivery.status === "retry_scheduled" && due ?
                 time.elapsed() + Math.max(0,Date.parse(due) - time.now()) : null });
@@ -136,7 +152,10 @@ export class MongoTaskNotifications implements TaskNotificationRepository {
         this.inserted.set(id,{ ...message,published: true });
       } else if (intent.destination.kind !== "collection" || delivery.reference !== id) return false;
     }
-    const row = decode("task_deliveries",{ ...this.owner,id,schemaVersion: 1,revision,delivery,readAt });
+    const expiresAt = this.expiries.get(id);
+    const nextCheck = delivery.nextAttemptAt ?? delivery.lastAttemptAt ?? intent.createdAt;
+    const row = decode("task_deliveries",{ ...this.owner,id,schemaVersion: 1,revision,delivery,readAt,
+      ...(expiresAt && { expiresAt,...(!terminal(delivery.status) && { dueAt: nextCheck < expiresAt ? nextCheck : expiresAt }) }) });
     if (!prior) await this.tx.collection("task_deliveries").insertOne(row);
     else if (!(await this.tx.collection("task_deliveries").replaceOne({ ...this.owner,id,revision: expected },row)).matchedCount) fail("conflict");
     if (message && !message.published && (delivery.status === "failed" || delivery.status === "blocked")) {
