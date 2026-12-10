@@ -1,6 +1,11 @@
+import { PlatformNotFoundError } from "@agentcontext/application";
 import { apiContract } from "@agentcontext/contracts";
 import type { Handler, TransportDependencies, TransportRequest } from "../index";
 import { executionMutationActor, invalid, parseBody } from "../validation";
+
+const durableConsentUnavailable: Handler = async () => {
+  throw new PlatformNotFoundError("Durable background task authority unavailable");
+};
 
 export function taskOperations(deps: Pick<TransportDependencies, "investigationContext">) {
   async function context(request: TransportRequest, mutation: boolean) {
@@ -13,6 +18,9 @@ export function taskOperations(deps: Pick<TransportDependencies, "investigationC
     return { status, body: { data: result.data }, sessionCurrent, disclosureCurrent: result.current };
   }
   return {
+    reviewTaskBackground: durableConsentUnavailable,
+    confirmTaskBackground: durableConsentUnavailable,
+    revokeTaskBackground: durableConsentUnavailable,
     listTaskNotifications: async request => {
       const { notifications, actor, current } = await context(request, false), route = apiContract.listTaskNotifications;
       const params = route.pathParams.safeParse(request.params), query = route.query.safeParse(request.query ?? {});
@@ -128,6 +136,6 @@ export function taskOperations(deps: Pick<TransportDependencies, "investigationC
       return reply(202, await tasks.webhook(actor, params.data.id, params.data.taskId, body.data, current), current);
     }
   } satisfies Record<"getTaskOptions" | "recoverTaskCreation" | "listTasks" | "reviewTask" | "createTask" | "getTask" | "listTaskVersions" | "versionTask" | "changeTaskLifecycle" |
-    "runTaskNow" | "listTaskRuns" | "simulateTaskWebhook" | "listTaskNotifications" | "getTaskNotification" | "markTaskNotificationRead" |
+    "reviewTaskBackground" | "confirmTaskBackground" | "revokeTaskBackground" | "runTaskNow" | "listTaskRuns" | "simulateTaskWebhook" | "listTaskNotifications" | "getTaskNotification" | "markTaskNotificationRead" |
     "getInteractionDestination" | "createNotificationConversation" | "listConversationNotifications" | "deleteNotificationConversation", Handler>;
 }

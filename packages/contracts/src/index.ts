@@ -16,7 +16,8 @@ export * from "./agent-task";
 export * from "./task-monitoring";
 import { ConversationNotificationPageDto, NotificationConversationDto, TaskInteractionOriginDto, NotificationListQueryDto, NotificationPageDto, TaskNotificationDto } from "./task-monitoring";
 import { AgentTaskVersionDto, AgentTaskInspectionDto, TaskReviewDto, TaskReviewReceiptDto, TaskCreateDto, TaskCreationReceiptDto, TaskInspectionListDto, TaskOptionsDto,
-  TaskVersionDto, TaskLifecycleDto, TaskRunNowDto, TaskWebhookDto, TaskRunDto } from "./agent-task";
+  TaskVersionDto, TaskLifecycleDto, TaskRunNowDto, TaskWebhookDto, TaskRunDto, ReviewTaskBackgroundDto, ConfirmTaskBackgroundDto,
+  TaskBackgroundReviewReceiptDto, TaskBackgroundConsentReceiptDto, TaskCommandDto } from "./agent-task";
 import { taskLimits } from "@agentcontext/domain";
 export * from "./scout";
 export * from "./artifact";
@@ -223,6 +224,12 @@ const taskContract = c.router({
     responses: { 200: z.object({ data: z.object({ changed: z.literal(true) }).strict() }).strict(), ...knowledgeErrors }, summary: "Save a reviewed replacement task version" },
   changeTaskLifecycle: { method: "POST", path: `${taskPath}/lifecycle`, pathParams: taskParams, body: TaskLifecycleDto,
     responses: { 200: z.object({ data: z.object({ changed: z.literal(true) }).strict() }).strict(), ...knowledgeErrors }, summary: "Pause, resume or cancel an owned task" },
+  reviewTaskBackground: { method: "POST", path: `${taskPath}/background-consent/review`, pathParams: taskParams, body: ReviewTaskBackgroundDto,
+    responses: { 200: z.object({ data: TaskBackgroundReviewReceiptDto }).strict(), ...knowledgeErrors }, summary: "Review exact owner-approved background scope" },
+  confirmTaskBackground: { method: "POST", path: `${taskPath}/background-consent`, pathParams: taskParams, body: ConfirmTaskBackgroundDto,
+    responses: { 200: z.object({ data: TaskBackgroundConsentReceiptDto }).strict(), ...knowledgeErrors }, summary: "Confirm a previously reviewed background grant" },
+  revokeTaskBackground: { method: "POST", path: `${taskPath}/background-consent/revoke`, pathParams: taskParams, body: TaskCommandDto,
+    responses: { 200: z.object({ data: z.object({ revoked: z.literal(true) }).strict() }).strict(), ...knowledgeErrors }, summary: "Withdraw the current task background grant" },
   runTaskNow: { method: "POST", path: `${taskPath}/run-now`, pathParams: taskParams, body: TaskRunNowDto,
     responses: { 202: z.object({ data: taskOccurrenceReceipt }).strict(), ...knowledgeErrors }, summary: "Request a background occurrence of the current task version" },
   listTaskRuns: { method: "GET", path: `${taskPath}/runs`, pathParams: taskParams,

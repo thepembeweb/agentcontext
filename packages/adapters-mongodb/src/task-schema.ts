@@ -1,7 +1,7 @@
-import { AgentTaskConfigurationDto, ConnectorGrantTargetDto, NotificationConversationDto, ConversationNotificationMessageDto,
+import { AgentTaskConfigurationDto, TriggerConsentDto, NotificationConversationDto, ConversationNotificationMessageDto,
   NotificationDeliveryDto, OccurrenceDto, TaskEvaluationDto, TaskNotificationDto, TaskRunDto, TriggerDto, TriggerIdDto,
   TriggerInputDto, ScheduleIntentDto, ArtifactDto, ArtifactVersionDto, ArtifactSourceDto, InvestigationProvenanceDto,
-  ScoutProvenanceDto } from "@agentcontext/contracts";
+  ScoutProvenanceDto, TaskBackgroundConsentDto } from "@agentcontext/contracts";
 import { CompositionSnapshotDto } from "@agentcontext/contracts/agent-composition";
 import { artifactLimits, taskLimits, taskMetrics, triggerLimits, validStoredTrigger, type TriggerState } from "@agentcontext/domain";
 import { z } from "zod";
@@ -11,16 +11,15 @@ const id = TriggerIdDto, time = z.string().datetime(), positive = TriggerDto.sha
 const digest = ArtifactVersionDto.shape.digest;
 const tenant = z.object({ schemaVersion: z.literal(1), organisationId: id, workspaceId: id }).strict();
 const scoped = tenant.extend({ ownerId: id, generation: positive });
-const binding = ConnectorGrantTargetDto.extend({ connectorId: id, consentId: id, credentialVersion: positive, delegationId: id.nullable() });
 const triggerVersion = z.object({ version: positive, composition: CompositionSnapshotDto, input: TriggerInputDto,
-  bindings: z.array(binding).min(1).max(triggerLimits.bindings) }).strict();
+  bindings: z.array(TriggerConsentDto).min(1).max(triggerLimits.bindings) }).strict();
 const conditionState = z.object({ taskVersionId: id, previous: z.record(z.enum(taskMetrics), z.object({
   metric: z.enum(taskMetrics), value: z.number().finite(), evidence: TaskEvaluationDto.shape.evidence.element
 }).strict()), definitive: z.enum(["match","no-match"]).nullable(), episodeId: id.nullable(), firstMatchAt: time.nullable(),
   lastEvaluationAt: time, lastIntentAt: time.nullable(), lastNotificationId: id.nullable() }).strict();
 const intent = TaskNotificationDto.omit({ delivery: true, readAt: true });
 const reservations = TaskRunDto.pick({ id: true, occurrenceId: true, taskVersionId: true, source: true, dueAt: true, createdAt: true });
-const taskState = z.object({ id, creationKey: id, activatedOnCreate: z.boolean(), draft: z.boolean(), unfulfilled: z.boolean(),
+const taskState = z.object({ id, backgroundConsent: TaskBackgroundConsentDto.optional(), creationKey: id, activatedOnCreate: z.boolean(), draft: z.boolean(), unfulfilled: z.boolean(),
   versions: z.array(z.object({ configuration: AgentTaskConfigurationDto, createdAt: time }).strict()).min(1).max(taskLimits.versions),
   runs: z.array(reservations).max(taskLimits.runs), cancelling: z.array(id).max(taskLimits.runs), settled: z.array(id).max(taskLimits.runs),
   monitoring: z.object({ states: z.record(id,conditionState), evaluations: z.record(id,TaskEvaluationDto),
@@ -36,7 +35,8 @@ export function confirmationIdentity(id: string, creationKey?: string) {
   return fingerprint(creationKey === undefined ? ["trigger",id] : ["task-confirmation",creationKey]);
 }
 export const taskSchemas = {
-  task_triggers: scoped.extend({ id, revision: positive, confirmation: digest, value: triggerAggregate }).refine(r => {
+  task_triggers: scoped.extend({ id, revision: positive, confirmation: digest, value: triggerAggregate,
+    authorityFence: z.boolean().optional() }).refine(r => {
     const t = r.value.definition;
     return t.organisationId === r.organisationId && t.workspaceId === r.workspaceId && t.ownerId === r.ownerId &&
       t.principalId === r.ownerId && t.generation === r.generation && t.id === r.id && t.revision === r.revision &&

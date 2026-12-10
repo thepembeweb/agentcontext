@@ -16,6 +16,9 @@ import { durableAuthority } from "./durable-authority";
 import { currentIam } from "./current-iam";
 import { registerBusinessRoutes } from "./routes";
 import { durableKnowledge, type ControlledKnowledgeOptions } from "./durable-knowledge";
+import { durableTaskAdmission } from "./task-background-admission";
+import { grantTaskBackground, reviewTaskBackground, revokeTaskBackground } from "./task-background-authority";
+import { registerTaskWebhook } from "./task-background-http";
 import { openDurableExecution,type DurableExecutionDependencies } from "./durable-execution";
 import { listGitHubAcceptanceRuns,openGitHubAcceptanceGraph,type GitHubAgentOptions } from "./github-acceptance-graph";
 import { controlledGitHubProfiles,githubProfileOperation } from "./github-acceptance-profiles";
@@ -164,6 +167,39 @@ export async function openDurableIam(config: MongoSettings, options: Options) {
       let initial: number | undefined, logicalError: unknown;
       try {
         const workspace = request.params && typeof request.params === "object" && "id" in request.params ? request.params.id : null;
+        if (operation === "reviewTaskBackground" || operation === "confirmTaskBackground" || operation === "revokeTaskBackground") {
+          const execution = options.execution;
+          if (!execution?.background || config.environment === "production" || options.credentialBoundary)
+            return operationError(operation,request.requestId,new PlatformNotFoundError("Background task authority unavailable"));
+          if (!request.trustedOrigin) return operationError(operation,request.requestId,new CsrfError());
+          if (request.contentType?.split(";")[0]?.trim().toLowerCase() !== "application/json")
+            return operationError(operation,request.requestId,new RequestError(415,"UNSUPPORTED_MEDIA_TYPE","Content type must be application/json"));
+          const route = apiContract[operation], params = route.pathParams.safeParse(request.params);
+          const input = route.body.safeParse(JSON.parse(request.body ?? "null"));
+          if (!params.success || !input.success)
+            return operationError(operation,request.requestId,new PlatformInvalidInputError("Invalid task consent request"));
+          const { id: workspaceId,taskId } = params.data;
+          try {
+            const data = await runtime.transaction("task-consent-request",async tx => {
+              const state = new IamState(tx,org);
+              const { authentication } = services(state,clock,ids,hasher,dummy,throttle,failures,false,observeSessionActivity);
+              const { user,sessionId } = await authentication.mutationSession(request.sessionToken ?? "",request.csrfToken ?? "").catch(error => {
+                if (domainError(error)) logicalError = error;
+                throw error;
+              });
+              const actor = { organisationId: org,workspaceId,principalId: user.id,sessionId };
+              if (operation === "reviewTaskBackground") return reviewTaskBackground(tx,actor,taskId,input.data,execution);
+              if (operation === "confirmTaskBackground") return grantTaskBackground(tx,actor,taskId,input.data,execution);
+              await revokeTaskBackground(tx,actor,taskId,input.data,execution);
+              return { revoked: true };
+            });
+            return validateResponse(operation,{ status: 200,body: { data } });
+          } catch (error) {
+            if (error instanceof PersistenceError && error.code === "not_found")
+              return operationError(operation,request.requestId,new PlatformNotFoundError("Background task authority unavailable"));
+            throw error;
+          }
+        }
         if (options.githubAgent && workspace === options.githubAgent.workspaceId && githubProfileOperation(operation)) {
           const write = operation === "publishAgentProfile" || operation === "validateAgentTemplate";
           if (write && !request.trustedOrigin) throw new CsrfError();
@@ -408,6 +444,9 @@ export async function openDurableIam(config: MongoSettings, options: Options) {
       return reply.code(status).send(ApiError.parse({ code: status === 413 ? "PAYLOAD_TOO_LARGE" : status === 415 ? "UNSUPPORTED_MEDIA_TYPE" :
         status === 400 ? "BAD_REQUEST" : "INTERNAL",message: status === 500 ? "Unexpected server error" : "Invalid request",requestId: req.id }));
     });
+    if (options.execution?.background && config.environment !== "production" && !options.credentialBoundary) {
+      registerTaskWebhook(app,org,clock,durableTaskAdmission(runtime,options.execution));
+    }
     registerBusinessRoutes(app,async (operation,req,reply) => {
       const csrf = req.headers["x-csrf-token"], key = req.headers["idempotency-key"];
       reply.header("cache-control","no-store");

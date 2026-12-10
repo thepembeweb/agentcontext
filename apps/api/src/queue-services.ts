@@ -4,6 +4,7 @@ import { QueueFailure } from "@agentcontext/adapters-sqs";
 import { ExecutionQueueMessageDto, LogicalDeliveryIdDto } from "@agentcontext/contracts/execution";
 import type { ExecutionNotificationQueue, NotificationDelivery } from "@agentcontext/ports/execution";
 import { z } from "zod";
+import { durableTaskAdmission } from "./task-background-admission";
 import { executionAuthority, openDurableExecution, type DurableExecutionDependencies, type RecoveryDependencies } from "./durable-execution";
 
 const integer = (lower: number,upper: number) => z.coerce.number().int().min(lower).max(upper);
@@ -110,6 +111,8 @@ async function handleDelivery(d: WorkerDependencies,shutdown: AbortSignal,receip
         });
         return async () => { await Promise.all([stopLease(),stopVisibility()]); };
       } });
+      if (d.execution.background && (result.status === "terminal" || result.status === "updated" && result.execution.completedAt))
+        await durableTaskAdmission(d.runtime,d.execution).settle(actor,message.executionId,message.simulationGeneration);
       settled = ["terminal","obsolete","waiting-human","waiting-tool"].includes(result.status) || result.status === "updated" &&
         (!!result.execution.completedAt || ["waiting-human","waiting-tool"].includes(result.execution.status));
       d.event("worker_outcome",{ logicalId,classification: result.status });

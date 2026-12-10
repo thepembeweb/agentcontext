@@ -1,23 +1,25 @@
 import { durableApprovals, jiraAuthority, matchesJiraInstallation, jiraDisclosure, workerJira, type DurableJiraControls, type JiraAuthorityControls } from "./durable-jira";
 import { isProtectedAwsDefinition, workerAws, type DurableAwsControls } from "./durable-aws";
-import { isProtectedAwsInvestigation } from "@agentcontext/contracts/lambda-tools";
+import { isProtectedAwsInvestigation, lambdaToolContracts, lambdaToolOperation } from "@agentcontext/contracts/lambda-tools";
 import { githubAgentReadId,isGitHubRepositoryInvestigation } from "@agentcontext/contracts/github-reads";
 import { LangGraphExecutionHandler } from "@agentcontext/agent-framework";
 import { IamState, MongoExecutionPolicies, MongoExecutionStore, MongoGraphState, PersistenceError, fingerprint, verifyFoundation,
-  type MongoInfrastructure, type Attribution, type ExecutionAuthority, type TransactionContext } from "@agentcontext/adapters-mongodb";
+  taskConsentContinuity, type MongoInfrastructure, type Attribution, type ExecutionAuthority, type TransactionContext } from "@agentcontext/adapters-mongodb";
 import { ArchetypeDefinitionDto, CompositionSnapshotDto, SkillDefinitionDto, ToolDefinitionDto } from "@agentcontext/contracts/agent-composition";
 import { CreateExecutionInputDto, ToolArgumentsDto } from "@agentcontext/contracts/execution";
 import { effectiveExecutionLimits, executionBudgetSnapshot, GraphExecutionError, sameToolAttemptReceipt, type ExecutionFence, type ExecutionRecord } from "@agentcontext/domain/execution";
 import type { RequestedExecutionLimits, ToolDefinition, VersionedReference } from "@agentcontext/domain";
 import type { Clock, IdGenerator, ModelGateway, CompositionDefinitions } from "@agentcontext/ports";
 import type { ExecutionGraphAccess, ExecutionToolLedger, ToolGateway } from "@agentcontext/ports/execution";
-import { fenceCurrentPermission, type ScopedRequirement } from "./current-iam";
+import { fenceBackgroundTaskPermission, fenceCurrentPermission, type ScopedRequirement } from "./current-iam";
+import { backgroundLimits, checkBackgroundExecution, type BackgroundConnectorControls } from "./task-background-authority";
 import { captureActor } from "./permission-pin";
 import { githubExecutionPin,workerGitHub,type DurableGitHubControls } from "./github-tools";
 
 const unavailable = (): never => { throw new PersistenceError("not_found"); };
 export type DurableExecutionDependencies = { clock: Clock; ids: IdGenerator; ceilings: RequestedExecutionLimits; model: ModelGateway;
   jira?: DurableJiraControls; aws?: DurableAwsControls; github?: DurableGitHubControls;
+  background?: BackgroundConnectorControls;
   providerId: string; modelId: string; modelCallCeiling?: { maxTotalTokens: number; maxCostUsdMicros: number };
   barrier?: (point: string) => Promise<void> };
 async function definition(tx: TransactionContext, actor: Attribution, kind: "archetype" | "skill" | "tool", ref: VersionedReference) {
@@ -37,7 +39,7 @@ async function composition(tx: TransactionContext, actor: Attribution, agentProf
   return { profile,snapshot: CompositionSnapshotDto.parse({ ...fields,schemaVersion: 1,organisationId: actor.organisationId,workspaceId,
     agentProfileVersionId: id,agentProfileVersion: version,graph: archetype.graph }) };
 }
-export type RecoveryDependencies = Pick<DurableExecutionDependencies,"clock"|"ids"|"ceilings"|"providerId"|"modelId"> &
+export type RecoveryDependencies = Pick<DurableExecutionDependencies,"clock"|"ids"|"ceilings"|"providerId"|"modelId"|"background"> &
   { jira?: JiraAuthorityControls; aws?: Pick<DurableAwsControls,"checkDisclosure" | "checkGraphDisclosure">; github?: Pick<DurableGitHubControls,"connectorId"> };
 export function executionAuthority(input: RecoveryDependencies,inspection = false): ExecutionAuthority {
   const { providerId,modelId,clock,jira,aws,github } = input;
@@ -45,10 +47,14 @@ export function executionAuthority(input: RecoveryDependencies,inspection = fals
     provider: { id: jira.provider.id,kind: jira.provider.kind,guarantee: jira.provider.guarantee,capability: jira.provider.capability } } };
   return { async check(tx,actor,record,operation,disclosingGraphState) {
     const pinned = record.compositionSnapshot;
+    if (record.background && !input.background) throw new PersistenceError("unavailable");
+    const background = record.background && await checkBackgroundExecution(tx,actor,record,input,
+      operation === "result" || operation === "trace" || operation === "observe");
+    const authorityAws = background ? input.background!.aws : aws;
     // A worker with a different installation cannot testify to loss of the original authority.
     if (inspection && (pinned.modelConfiguration.providerId !== deps.providerId || pinned.modelConfiguration.modelId !== deps.modelId ||
         pinned.graph.id === "graph-workflow" && (!deps.jira || !matchesJiraInstallation(pinned,deps.jira)) ||
-        pinned.graph.id === "graph-investigator" && pinned.graph.version === 2 && !aws ||
+        pinned.graph.id === "graph-investigator" && pinned.graph.version === 2 && !authorityAws ||
         !github && pinned.tools.some(binding => githubAgentReadId(binding.tool.id)))) throw new PersistenceError("unavailable");
     const { workspaceId } = actor, scope = { resource: { type: "agent" as const,id: record.agentProfileId,workspaceId } };
     const review = operation === "review" || operation === "policy";
@@ -66,17 +72,23 @@ export function executionAuthority(input: RecoveryDependencies,inspection = fals
     }
     const mode = await new IamState(tx,actor.organisationId).one("workspace_modes",{ workspaceId,status: "active" });
     if (!mode || mode.generation !== record.simulationGeneration) return unavailable();
-    const { pin } = await fenceCurrentPermission(tx,actor,review ? "agent:read" : "agent:execute",async () => ({ scope,value: null }),deps.clock,requirements);
-    let validUntil = pin.validUntil;
+    const worker = background && actor.sessionId === record.background!.principalId;
+    if (background && (review || (["admit","work","tool"].includes(operation) && !worker))) return unavailable();
+    const action = review ? "agent:read" : "agent:execute";
+    const { pin } = worker
+      ? await fenceBackgroundTaskPermission(tx,actor,action,scope,deps.clock,requirements,null,background.validUntil)
+      : await fenceCurrentPermission(tx,actor,action,async () => ({ scope,value: null }),deps.clock,requirements);
+    if (background && !await taskConsentContinuity(tx,actor,pinned,pin.role,background.consent.authorizationRevision,pin.revision)) return unavailable();
+    let validUntil = Math.min(pin.validUntil,background ? background.validUntil : Infinity);
     const { snapshot,profile } = await composition(tx,actor,record.agentProfileId,record.compositionSnapshot.agentProfileVersionId);
-    const protectedAws = !!aws && !record.trigger && isProtectedAwsInvestigation(snapshot);
-    if (aws?.checkGraphDisclosure && !protectedAws &&
+    const protectedAws = !!authorityAws && (!record.trigger || !!background) && isProtectedAwsInvestigation(snapshot);
+    if (authorityAws?.checkGraphDisclosure && !protectedAws &&
         (operation === "result" || operation === "trace" || disclosingGraphState)) return unavailable();
-    if (operation === "admit" && profile.value.currentVersionId !== snapshot.agentProfileVersionId ||
+    if (operation === "admit" && !background && profile.value.currentVersionId !== snapshot.agentProfileVersionId ||
         fingerprint(snapshot) !== fingerprint(record.compositionSnapshot) || snapshot.modelConfiguration.providerId !== deps.providerId ||
         snapshot.modelConfiguration.modelId !== deps.modelId || snapshot.knowledgeScopes.length || snapshot.policyReferences.length ||
         (snapshot.graph.version !== 1 && !protectedAws)) return unavailable();
-    let dependencyPin: string | undefined;
+    let dependencyPin = background ? fingerprint(background.consent) : undefined;
     if (github && snapshot.tools.length && snapshot.tools.every(binding => binding.tool.id.startsWith("github.repository."))) {
       dependencyPin = await githubExecutionPin(tx,actor,record,github.connectorId);
       if ((operation === "result" || operation === "trace") && (await new IamState(tx,actor.organisationId)
@@ -95,15 +107,17 @@ export function executionAuthority(input: RecoveryDependencies,inspection = fals
         const tool = ToolDefinitionDto.parse(await definition(tx,actor,"tool",bound.tool));
         if (!isProtectedAwsDefinition(tool)) return unavailable();
       }
-      if (operation === "result" || operation === "trace" || disclosingGraphState && aws!.checkGraphDisclosure) {
+      if (operation === "result" || operation === "trace" || disclosingGraphState && authorityAws!.checkGraphDisclosure) {
         if (!pin.role) return unavailable();
-        validUntil = Math.min(validUntil,await aws!.checkDisclosure(tx,actor,record,deps.clock.now().getTime(),{
+        validUntil = Math.min(validUntil,await authorityAws!.checkDisclosure(tx,actor,record,deps.clock.now().getTime(),{
           role: pin.role,validUntil
         }));
       }
     } else if (snapshot.tools.length || snapshot.connectorBindings.length || operation === "policy" || operation === "review" || operation === "tool" ||
         !["graph-knowledge","graph-investigator"].includes(snapshot.graph.id)) return unavailable();
-    if (operation === "admit" && fingerprint(record.effectiveLimits) !== fingerprint(effectiveExecutionLimits(snapshot.executionLimits,deps.ceilings))) return unavailable();
+    if (background && fingerprint(background.row.versions[record.trigger!.version - 1]?.composition) !== fingerprint(pinned)) return unavailable();
+    const limits = background ? backgroundLimits(background.row,deps.ceilings) : effectiveExecutionLimits(snapshot.executionLimits,deps.ceilings);
+    if (operation === "admit" && fingerprint(record.effectiveLimits) !== fingerprint(limits)) return unavailable();
     for (const ref of snapshot.skills) {
       const skill = SkillDefinitionDto.parse(await definition(tx,actor,"skill",ref));
       if (skill.status !== "active" || skill.scope.organisationId !== actor.organisationId ||
@@ -117,6 +131,7 @@ export function executionAuthority(input: RecoveryDependencies,inspection = fals
 // A controlled session-bound host. Only explicitly installed immutable fixtures can enter this graph.
 export async function openDurableExecution(runtime: MongoInfrastructure, attribution: Attribution, generation: number, dependencies: DurableExecutionDependencies,
   workSignal?: AbortSignal) {
+  if (dependencies.background && runtime.environment === "production") throw new PersistenceError("unavailable");
   const actor = captureActor(attribution), deps = { ...dependencies,...(dependencies.jira && { jira: Object.freeze({ ...dependencies.jira }) }),ceilings: structuredClone(dependencies.ceilings),
     ...(dependencies.modelCallCeiling && { modelCallCeiling: Object.freeze({ ...dependencies.modelCallCeiling }) }) };
   if (deps.aws && (typeof deps.aws.effects !== "function" || typeof deps.aws.checkDisclosure !== "function" ||
@@ -192,6 +207,17 @@ export async function openDurableExecution(runtime: MongoInfrastructure, attribu
     },lease);
     const governed = execution.compositionSnapshot.graph.id === "graph-workflow" && deps.jira ?
       workerJira(store,execution,lease,context,deps.jira) :
+      execution.background ? workerAws(store,execution,lease,context,deps.background?.aws ?? unavailable(),
+        async (tx,intent) => {
+          const { row } = await checkBackgroundExecution(tx,actor,execution,deps,false);
+          const resource = intent.resource;
+          const operation = lambdaToolOperation(intent.tool);
+          return !!operation && !!resource && row.versions[execution.trigger!.version - 1]!.bindings.some(binding =>
+            binding.connectorId === intent.connectorId && binding.capability === lambdaToolContracts[operation].capability &&
+            binding.providerResourceId === resource.id && binding.region === resource.region &&
+            (!resource.members || (resource.members.length === 1 && resource.members[0]?.id === resource.id &&
+              resource.members[0]?.region === resource.region)));
+        }) :
       deps.aws && isProtectedAwsInvestigation(execution.compositionSnapshot) ? workerAws(store,execution,lease,context,deps.aws) :
       deps.github && execution.compositionSnapshot.tools.some(binding => binding.tool.id.startsWith("github.repository.")) ?
         workerGitHub(store,execution,lease,context,deps.github) : null;

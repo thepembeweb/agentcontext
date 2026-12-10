@@ -1,3 +1,7 @@
+import { resolve } from "node:path";
+import { pathToFileURL } from "node:url";
+import { durableTaskAdmission } from "./task-background-admission";
+import type { DurableExecutionDependencies } from "./durable-execution";
 import { rejectQaMode } from "./qa-environment";
 import { EventBridgeSchedules, S3ArtifactStorage } from "@agentcontext/adapters-aws-runtime";
 import { MongoArtifactUploads, MongoInfrastructure, reconcileTaskSchedules, retireTaskSchedules,
@@ -17,6 +21,16 @@ async function main() {
   try {
     await verifyFoundation(runtime.db);
     if (command === "verify") { console.log(JSON.stringify({ indexes: "verified" })); return; }
+    if (command === "wakeup") {
+      if (runtime.environment === "production") throw Error("Background connector execution requires deployment acceptance");
+      const wakeup = process.argv[3];
+      if (!wakeup || Buffer.byteLength(wakeup,"utf8") > 1024) throw Error("Invalid scheduled wakeup");
+      const composition = await import(pathToFileURL(resolve(required("WORKER_COMPOSITION"))).href);
+      const execution: DurableExecutionDependencies = await composition.composeExecution(runtime);
+      if (!execution.background) throw Error("Task authority is unavailable");
+      console.log(JSON.stringify(await durableTaskAdmission(runtime,execution).scheduled(JSON.parse(wakeup))));
+      return;
+    }
     if (command === "schedules" || command === "inventory") {
       const region = required("AWS_REGION"), deployment = required("M611B_DEPLOYMENT");
       const schedules = new EventBridgeSchedules({ region,deployment,group: required("M611B_SCHEDULE_GROUP"),

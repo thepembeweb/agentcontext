@@ -3,7 +3,22 @@ import { triggerLimits } from "./trigger";
 import type { AgentTaskConfiguration, TaskRunReservation } from "./agent-task";
 import type { TriggerDefinition, TriggerOccurrence, TriggerSchedulePhase, TriggerVersion } from "./trigger";
 import type { NotificationIntent, TaskConditionState, TaskEvaluation } from "./task-monitoring";
+/** Consent covers the complete immutable task configuration and its resolved connector authority. */
+export interface TaskBackgroundConsent {
+  principalId: string;
+  taskVersionId: string;
+  revision: number;
+  authorizationRevision: number;
+  reviewedDigest: string;
+  connectorAuthority: string;
+  issuedAt: string;
+  expiresAt: string;
+  revokedAt: string | null;
+  webhookPublicKey?: string | undefined;
+}
+
 export interface TaskState {
+  backgroundConsent?: TaskBackgroundConsent | undefined;
   id: string;
   creationKey: string;
   activatedOnCreate: boolean;

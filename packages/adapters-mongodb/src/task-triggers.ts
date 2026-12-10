@@ -38,6 +38,15 @@ export class MongoTriggers implements TriggerRepository {
     }
     return result;
   }
+  static async read(tx: TransactionContext, scope: Scope, triggerId: string, fence = false) {
+    const doc = await tx.collection("task_triggers").findOne({ organisationId: scope.organisationId, workspaceId: scope.workspaceId, id: triggerId });
+    if (!doc) return null;
+    const row = decode("task_triggers",doc);
+    if (fence && !(await tx.collection("task_triggers").updateOne({ organisationId: row.organisationId,
+      workspaceId: row.workspaceId, id: row.id, revision: row.revision },{ $set: { authorityFence: !row.authorityFence } })).modifiedCount)
+      fail("conflict");
+    return row.value as TriggerState;
+  }
   all() { return [...this.rows.values()].map(row => structuredClone(row.definition)); }
   get(id: string) { return structuredClone(this.rows.get(id) ?? null); }
   task(id: string) { return this.get(taskTriggerId(id)); }

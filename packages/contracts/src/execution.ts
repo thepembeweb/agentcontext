@@ -2,9 +2,10 @@ import { JiraTaskRequestDto } from "./jira-write";
 import { KnowledgeQuestionDto } from "./knowledge-assistant";
 import { InvestigationInputDto, TaskInvestigationInputDto } from "./investigation";
 import { z } from "zod";
+import { taskOccurrenceRunId, taskTriggerId, taskVersionId } from "@agentcontext/domain";
 import { ApprovalSuspensionDto } from "./approval";
 import { ExecutionFailureCodes, ExecutionStatuses } from "@agentcontext/domain/execution";
-import type { ExecutionBudgetSnapshot, ExecutionRecord } from "@agentcontext/domain/execution";
+import type { BackgroundTaskExecution, ExecutionBudgetSnapshot, ExecutionRecord } from "@agentcontext/domain/execution";
 import { VersionedReferenceDto, CompositionSnapshotDto, RequestedExecutionLimitsDto } from "./agent-composition";
 import { ModelLimitsDto } from "./model-gateway";
 export * from "./execution-recovery";
@@ -41,7 +42,16 @@ export const ExecutionTerminalOutcomeDto = z.discriminatedUnion("status", [
   z.object({ status: z.literal("cancelled") }).strict()
 ]);
 
+export const BackgroundTaskExecutionDto = z.object({
+  principalId: identifier,
+  taskId: identifier,
+  taskVersionId: identifier,
+  taskRunId: identifier,
+  consentRevision: uint.positive()
+}).strict() satisfies z.ZodType<BackgroundTaskExecution>;
+
 export const ExecutionRecordDto = z.object({
+  background: BackgroundTaskExecutionDto.optional(),
   trigger: z.object({ triggerId: identifier, version: uint.positive(), occurrenceId: identifier }).strict().optional(),
   id: identifier,
   organisationId: identifier,
@@ -64,6 +74,12 @@ export const ExecutionRecordDto = z.object({
   terminalOutcome: ExecutionTerminalOutcomeDto.nullable(),
   revision: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER)
 }).strict().superRefine((record, ctx) => {
+  const { background, trigger } = record;
+  if (background && (!trigger || background.principalId === record.principalId ||
+      trigger.triggerId !== taskTriggerId(background.taskId) || background.taskVersionId !== taskVersionId(background.taskId,trigger.version) ||
+      background.taskRunId !== taskOccurrenceRunId(trigger.occurrenceId))) {
+    ctx.addIssue({ code: "custom", path: ["background"], message: "A background principal requires exact task trigger attribution" });
+  }
   const terminal = record.status === "succeeded" || record.status === "failed" || record.status === "cancelled";
   const created = Date.parse(record.createdAt);
   const updated = Date.parse(record.updatedAt);
