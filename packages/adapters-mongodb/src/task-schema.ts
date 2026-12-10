@@ -47,8 +47,9 @@ export const taskSchemas = {
     claimEpoch: z.number().int().nonnegative().safe(), invalidations: z.number().int().nonnegative().safe(), claimUntil: time.nullable(),
     failures: z.number().int().min(0).max(20) }).refine(r => r.id === r.desired.id &&
       r.organisationId === r.desired.organisationId && r.workspaceId === r.desired.workspaceId),
-  task_deliveries: scoped.extend({ id, revision: positive, delivery: NotificationDeliveryDto, readAt: time.nullable() })
-    .refine(r => r.id === r.delivery.notificationId),
+  task_deliveries: scoped.extend({ id, revision: positive, delivery: NotificationDeliveryDto, readAt: time.nullable(),
+    expiresAt: time.optional(), dueAt: time.optional() })
+    .refine(r => r.id === r.delivery.notificationId && (r.dueAt === undefined || !!r.expiresAt && r.dueAt <= r.expiresAt)),
   task_conversations: scoped.extend({ id, value: NotificationConversationDto, deleted: z.boolean(),
     publicationFence: positive.optional() }).refine(r =>
     r.id === r.value.id && r.ownerId === r.value.ownerId && r.workspaceId === r.value.workspaceId && r.organisationId === r.value.organisationId),
@@ -74,6 +75,7 @@ const owner = ["organisationId","workspaceId","ownerId","generation"];
 function index(collection: keyof typeof taskSchemas, name: string, keys: string[], unique = true) {
   return { collection, name, keys, unique };
 }
+export const taskDeliveryIndexes = [index("task_deliveries","due_task_delivery",["dueAt","id"],false)];
 export const taskIndexes = [
   index("task_triggers","trigger_identity",["organisationId","workspaceId","id"]),
   index("task_triggers","owner_confirmation",[...owner,"confirmation"]),

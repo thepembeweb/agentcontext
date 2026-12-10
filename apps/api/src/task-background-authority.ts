@@ -1,4 +1,4 @@
-import { MongoTriggers, IamState, PersistenceError, fingerprint, taskConsentContinuity, type Attribution, type TransactionContext } from "@agentcontext/adapters-mongodb";
+import { MongoTriggers, IamState, PersistenceError, fingerprint, taskConsentContinuity, type Attribution, type MongoCredentialLifecycle, type TransactionContext } from "@agentcontext/adapters-mongodb";
 import { ConfirmTaskBackgroundDto, ReviewTaskBackgroundDto, TaskBackgroundReviewReceiptDto, TaskBackgroundConsentReceiptDto, TaskCommandDto } from "@agentcontext/contracts";
 import { TaskExecutionInputDto } from "@agentcontext/contracts/execution";
 import { isProtectedAwsInvestigation, lambdaToolContracts, lambdaToolOperation } from "@agentcontext/contracts/lambda-tools";
@@ -17,8 +17,13 @@ const deny = (): never => { throw new PersistenceError("not_found"); };
 /** Only server composition can supply this protected workload channel. It receives metadata and returns a digest and deadline. */
 export interface BackgroundConnectorControls {
   readonly aws: DurableAwsControls;
-  check(tx: TransactionContext, owner: Attribution, task: TriggerState, now: number): Promise<{ digest: string; validUntil: number }>;
+  check(tx: TransactionContext, owner: Attribution, task: TriggerState, now: number, requestedExpiry?: number): Promise<{ digest: string; validUntil: number }>;
 }
+export function protectedBackgroundCredentials(aws: DurableAwsControls,
+  lifecycle: Pick<MongoCredentialLifecycle,"inspectTaskCredential">): BackgroundConnectorControls {
+  return { aws, check: (tx,actor,row,_now,expiry) => lifecycle.inspectTaskCredential(tx,actor,row.definition.id,expiry) };
+}
+
 export type BackgroundAuthorization = { clock: Clock; ceilings: RequestedExecutionLimits; background?: BackgroundConnectorControls };
 
 function taskPrincipalId(reviewedDigest: string, revision: number) {
@@ -57,7 +62,7 @@ export function taskBackgroundDigest(row: TriggerState, expiresAt: string, webho
     expiresAt, webhookPublicKey ?? null, authorizationRevision, connectorAuthority]);
 }
 
-async function connectorConsent(tx: TransactionContext, row: TriggerState, owner: Attribution, deps: BackgroundAuthorization) {
+async function connectorConsent(tx: TransactionContext, row: TriggerState, owner: Attribution, deps: BackgroundAuthorization, requestedExpiry?: number) {
   const v = row.versions[row.definition.version - 1]!;
   const snapshot = v.composition;
   const org = await new IamState(tx, owner.organisationId).organisation();
@@ -66,13 +71,13 @@ async function connectorConsent(tx: TransactionContext, row: TriggerState, owner
         const op = lambdaToolOperation(b.tool);
         return op && v.bindings.some(binding => b.connectorId === binding.connectorId && binding.capability === lambdaToolContracts[op].capability);
       })) return deny();
-  const proof = await deps.background.check(tx, owner, row, deps.clock.now().getTime());
+  const proof = await deps.background.check(tx, owner, row, deps.clock.now().getTime(), requestedExpiry);
   if (!/^[a-f0-9]{64}$/u.test(proof.digest) || !Number.isSafeInteger(proof.validUntil) || proof.validUntil <= deps.clock.now().getTime()) return deny();
   return proof;
 }
 
-function taskRequirements(row: TriggerState) {
-  const snapshot = row.versions[row.definition.version - 1]!.composition, workspaceId = row.definition.workspaceId;
+export function taskRequirements(row: TriggerState, ordinal = row.definition.version) {
+  const snapshot = row.versions[ordinal - 1]!.composition, workspaceId = row.definition.workspaceId;
   const scope = { resource: { type: "agent" as const, id: snapshot.agentProfileId, workspaceId } };
   const requirements: ScopedRequirement[] = [{ action: "agent:read", scope }];
   for (const { id } of snapshot.skills) requirements.push({ action: "skill:read", scope: { resource: { type: "skill", id, workspaceId } } });
@@ -85,7 +90,7 @@ function taskRequirements(row: TriggerState) {
   return { scope, requirements };
 }
 
-function selectOwned(row: TriggerState | null, actor: Attribution, taskId: string, cmd: z.output<typeof TaskCommandDto>) {
+export function selectOwned(row: TriggerState | null, actor: Attribution, taskId: string, cmd: z.output<typeof TaskCommandDto>) {
   if (!row?.task || row.task.id !== taskId || row.definition.ownerId !== actor.principalId) return deny();
   const d = row.definition;
   if (d.generation !== cmd.generation || d.revision !== cmd.expectedRevision ||
@@ -114,7 +119,7 @@ async function review(tx: TransactionContext, actor: Attribution, taskId: string
           { publicationFence: { $exists: false } },{ publicationFence: { $lt: Number.MAX_SAFE_INTEGER } }
         ] },{ $inc: { publicationFence: 1 } })).modifiedCount) return deny();
   }
-  const connector = await connectorConsent(tx, row, actor, deps);
+  const connector = await connectorConsent(tx, row, actor, deps, expiresAt);
   if (deps.clock.now().getTime() >= Math.min(pin.validUntil, connector.validUntil, expiresAt)) return deny();
   const reviewedDigest = taskBackgroundDigest(row, cmd.expiresAt, cmd.webhookPublicKey, pin.revision, connector.digest, deps.ceilings);
   return { row, pin, connector, receipt: TaskBackgroundReviewReceiptDto.parse({ ...cmd,
@@ -170,6 +175,20 @@ export function activeBackgroundConsent(row: TriggerState, now: number) {
       consent.principalId !== taskPrincipalId(consent.reviewedDigest,consent.revision) ||
       consent.taskVersionId !== taskVersionId(task!.id, d.version)) return deny();
   return consent;
+}
+
+/** Revalidate a paused task with the requesting owner's live session before its active state can commit. */
+export async function checkOwnerTaskConsent(tx: TransactionContext,row: TriggerState,owner: Attribution,deps: BackgroundAuthorization) {
+  const consent = activeBackgroundConsent(row,deps.clock.now().getTime());
+  const { scope,requirements } = taskRequirements(row);
+  const expiry = Date.parse(consent.expiresAt);
+  const { pin } = await fenceCurrentPermission(tx,owner,"agent:execute",async () => ({ scope,value: null }),deps.clock,requirements);
+  const connector = await connectorConsent(tx,row,owner,deps,expiry);
+  if (connector.digest !== consent.connectorAuthority ||
+    consent.reviewedDigest !== taskBackgroundDigest(row,consent.expiresAt,consent.webhookPublicKey,
+      consent.authorizationRevision,connector.digest,deps.ceilings) ||
+    !await taskConsentContinuity(tx,owner,row.versions[row.definition.version - 1]!.composition,pin.role,consent.authorizationRevision,pin.revision)) return deny();
+  return Math.min(pin.validUntil,connector.validUntil,expiry);
 }
 
 export async function checkTaskAdmission(tx: TransactionContext, row: TriggerState, consent: TaskBackgroundConsent, deps: BackgroundAuthorization) {

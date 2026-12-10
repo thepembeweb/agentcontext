@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { awsRegions, taskLimits, taskMetrics, taskOperations, taskSources, taskStatuses, taskVerdicts, triggerLimits, triggerReasons,
+import { awsSetupRegions, taskLimits, taskMetrics, taskOperations, taskSources, taskStatuses, taskVerdicts, triggerLimits, triggerReasons,
   type AgentTaskConfiguration, type TaskBackgroundConsent } from "@agentcontext/domain";
 import { CompositionSnapshotDto, RequestedExecutionLimitsDto, VersionedReferenceDto } from "./agent-composition";
 import { ExecutionStatusDto, TaskExecutionInputDto } from "./execution";
@@ -25,7 +25,7 @@ export const AgentTaskDto = TriggerRevisionDto.omit({ expectedRevision: true }).
   reason: z.enum([...triggerReasons, "ONE_TIME_UNFULFILLED"]).nullable(),
   createdAt: instant, updatedAt: instant, nextRunAt: instant.nullable(), lastRunAt: instant.nullable()
 });
-const scope = z.object({ connectorId: TriggerIdDto, resource: z.string().min(1).max(256), region: z.enum(awsRegions) }).strict();
+const scope = z.object({ connectorId: TriggerIdDto, resource: z.string().min(1).max(256), region: z.enum(awsSetupRegions) }).strict();
 export const TaskOptionsDto = z.object({ generation: positive, choices: z.array(
   TriggerBindingDto.merge(scope).extend({ name: AgentTaskConfigurationDto.shape.name })
 ).max(triggerLimits.definitions) }).strict();
@@ -36,7 +36,9 @@ export const AgentTaskVersionDto = z.object({
   ...reviewedScope
 }).strict();
 export const AgentTaskInspectionDto = AgentTaskDto.extend({ version: AgentTaskVersionDto.nullable(),
-  actions: z.array(z.enum([...taskOperations, "run-now"])).max(taskOperations.length + 1) });
+  actions: z.array(z.enum([...taskOperations, "run-now"])).max(taskOperations.length + 1),
+  background: z.object({ status: z.enum(["required","active","expired","revoked","reauthorization-required"]),
+    expiresAt: instant.nullable(),revision: positive.nullable() }).strict().optional() });
 export const TaskRunDto = z.object({
   id: TriggerIdDto, taskId: TriggerIdDto, taskVersionId: TriggerIdDto, organisationId: TriggerIdDto, workspaceId: TriggerIdDto,
   generation: positive, triggerId: TriggerIdDto, triggerVersion: positive, occurrenceId: TriggerIdDto,

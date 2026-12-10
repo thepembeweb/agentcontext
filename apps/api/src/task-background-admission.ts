@@ -1,14 +1,18 @@
 import { createPublicKey, verify } from "node:crypto";
 import { performance } from "node:perf_hooks";
-import { appendAudit, fingerprint, MongoExecutionStore, MongoTriggers, PersistenceError, type Attribution, type MongoInfrastructure,
+import { monitors,pendingTaskNotification,settleTaskCondition } from "@agentcontext/application";
+import { backgroundMonitoringEvidence } from "./task-background-evidence";
+import { backgroundDeliveryLifetimeMs } from "./task-background-delivery";
+import { appendAudit, fingerprint, MongoTaskNotifications, MongoExecutionStore, MongoTriggers, PersistenceError, type Attribution, type MongoInfrastructure,
   type TransactionContext } from "@agentcontext/adapters-mongodb";
-import { BackgroundTaskAdmissionDto, ScheduledWakeupDto, ScheduleIntentDto, SignedTaskEventDto, TaskWebhookAddressDto } from "@agentcontext/contracts";
+import { BackgroundTaskAdmissionDto, ScheduledWakeupDto, ScheduleIntentDto, SignedTaskEventDto, TaskRunNowDto, TaskWebhookAddressDto } from "@agentcontext/contracts";
+import { fenceWorkspacePermission } from "./current-iam";
 import { ExecutionRecordDto } from "@agentcontext/contracts/execution";
-import { nextTriggerDue, occurrenceExecutionId, occurrenceKey, taskOccurrenceRunId, triggerLimits,
+import { nextTriggerDue, occurrenceExecutionId, occurrenceKey, taskOccurrenceRunId, taskTriggerId, taskLimits, triggerLimits,
   type AuditEvent, type TaskBackgroundConsent, type TriggerState } from "@agentcontext/domain";
 import { executionBudgetSnapshot, type ExecutionRecord } from "@agentcontext/domain/execution";
 import { executionAuthority, type DurableExecutionDependencies } from "./durable-execution";
-import { activeBackgroundConsent, backgroundActor, backgroundInput, backgroundLimits, checkTaskAdmission, taskWebhookEndpoint } from "./task-background-authority";
+import { activeBackgroundConsent, backgroundActor, backgroundInput, backgroundLimits, checkTaskAdmission, selectOwned, taskWebhookEndpoint } from "./task-background-authority";
 
 const minute = 60_000;
 const replayWindow = 5 * minute;
@@ -31,7 +35,7 @@ function authenticateWebhook(endpointId: string, publicKey: string, signature: s
 export function durableTaskAdmission(runtime: MongoInfrastructure, deps: DurableExecutionDependencies) {
   if (runtime.environment === "production") throw new PersistenceError("unavailable");
   const authority = executionAuthority(deps);
-  async function admit(tx: TransactionContext, row: TriggerState, consent: TaskBackgroundConsent, source: "schedule" | "webhook",
+  async function admit(tx: TransactionContext, row: TriggerState, consent: TaskBackgroundConsent, source: "schedule" | "webhook" | "manual",
     identity: string, dueAt: string, now: number) {
     const { definition: d, task } = row;
     if (!task || d.status !== "active") return obsolete;
@@ -52,7 +56,7 @@ export function durableTaskAdmission(runtime: MongoInfrastructure, deps: Durable
         metadata: { reasonCode: "HISTORY_FULL" } },current);
       return obsolete;
     }
-    if (source === "webhook" && task.runs.filter(run => run.source === "webhook" && Date.parse(run.createdAt) > now - minute).length >= 4)
+    if (source !== "schedule" && task.runs.filter(run => run.source === source && Date.parse(run.createdAt) > now - minute).length >= taskLimits.manualPerMinute)
       throw new PersistenceError("conflict");
     const previous = [...row.occurrences].reverse().find(o => o.executionId);
     let overlaps = false;
@@ -74,7 +78,7 @@ export function durableTaskAdmission(runtime: MongoInfrastructure, deps: Durable
         task.unfulfilled = true;
       }
     }
-    const audit = taskRunAudit(row, taskRunId, occurrenceId, source === "schedule" ? "task:due" : "task:webhook", timestamp);
+    const audit = taskRunAudit(row, taskRunId, occurrenceId, source === "schedule" ? "task:due" : source === "manual" ? "task:run-now" : "task:webhook", timestamp);
     await commitRun(tx, row, audit, current);
     if (overlaps) return receipt("skipped", occurrenceId, consent.taskVersionId);
 
@@ -94,6 +98,19 @@ export function durableTaskAdmission(runtime: MongoInfrastructure, deps: Durable
   }
 
   return {
+    async manual(tx: TransactionContext, actor: Attribution, taskId: string, raw: unknown) {
+      const command = TaskRunNowDto.parse(raw);
+      const now = deps.clock.now().getTime();
+      const { pin } = await fenceWorkspacePermission(tx,actor,"workspace:read",deps.clock);
+      const stored = await MongoTriggers.read(tx,actor,taskTriggerId(taskId));
+      const key = stored && occurrenceKey(stored.definition,"manual:" + command.operationId);
+      const replay = key && stored?.occurrences.some(occurrence => occurrence.key === key);
+      const row = selectOwned(stored,actor,taskId,replay ? { ...command,expectedRevision: stored!.definition.revision } : command);
+      const consent = activeBackgroundConsent(row,now);
+      const result = await admit(tx,row,consent,"manual",command.operationId,new Date(now).toISOString(),now);
+      if (deps.clock.now().getTime() >= pin.validUntil || result.status === "obsolete") return denied();
+      return { runId: result.taskRunId,occurrenceId: result.occurrenceId,taskVersionId: result.taskVersionId };
+    },
     /** Call only from the authenticated deployment-owned Scheduler consumer. */
     scheduled(raw: unknown) {
       const wakeup = ScheduledWakeupDto.parse(raw);
@@ -189,18 +206,28 @@ export function durableTaskAdmission(runtime: MongoInfrastructure, deps: Durable
             withheld = true;
           }
         }
+        const version = row.versions[occurrence.version - 1]!;
+        const config = task.versions[occurrence.version - 1]!.configuration;
+        const eligible = active && !withheld && !task.cancelling.includes(e.id);
+        const reason = !eligible ? "SETTLEMENT_FENCED" : e.status === "cancelled" ? "EXECUTION_CANCELLED" :
+          e.status === "failed" ? "EXECUTION_FAILED" : undefined;
+        const monitoring = monitors(config) ? await settleTaskCondition(row,run,e.id,now,
+          reason ? undefined : await backgroundMonitoringEvidence(tx,e,version),reason) : null;
         task.settled.push(e.id);
         task.cancelling = task.cancelling.filter(id => id !== e.id);
         if (active && (withheld || e.terminalOutcome.status === "failed" &&
             ["AUTHORIZATION_REVOKED","TOOL_ACCESS_DENIED","TOOL_POLICY_DENIED"].includes(e.terminalOutcome.code))) {
           head.status = "blocked"; head.reason = "AUTHORITY_UNAVAILABLE"; head.nextDue = null;
-        } else if (active && run.source === "schedule" && row.versions[occurrence.version - 1]?.input.schedule.kind === "once") {
+        } else if (active && (monitoring?.complete || run.source === "schedule" && version.input.schedule.kind === "once")) {
           head.status = e.terminalOutcome.status === "succeeded" ? "completed" : "blocked";
           task.unfulfilled = head.status === "blocked";
           head.nextDue = null;
         }
         await commitRun(tx,row,taskRunAudit(row,run.id,occurrence.id,"task:settle",now,e.status),
           () => deps.clock.now().getTime() < validUntil);
+        if (monitoring?.intent) await MongoTaskNotifications.stage(tx,monitoring.intent,pendingTaskNotification(monitoring.intent),
+          new Date(Date.parse(now)+backgroundDeliveryLifetimeMs).toISOString());
+        if (deps.clock.now().getTime() >= validUntil) return denied();
         return true;
       });
     }

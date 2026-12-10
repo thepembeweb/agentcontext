@@ -2,6 +2,7 @@ import { useState } from "react";
 import type { AgentContextApiClient } from "@agentcontext/api-client";
 import { useCurrentRead } from "./current-connector-read";
 import { useCommand } from "./triggers";
+import { taskHref } from "./task-links";
 import { ReportDownload } from "./report-download";
 import { StructuredReport } from "./report-view";
 
@@ -25,8 +26,14 @@ function Snapshot({ client, ws, source, artifact, version, valid }: Props & { ar
     <StructuredReport exact={v}/>
     <h3>Source provenance</h3><p>{p.agentProfileVersionId} · {p.graph.id} v{p.graph.version}</p>
     {v.kind === "lambda-investigation" ? <>
-      <p>Execution {v.provenance.source.executionId}</p><p>Evidence references · {v.provenance.evidence.length} · Knowledge citations · {v.provenance.citations.length}</p>
-      <button className="quiet" onClick={() => read.isCurrent() && source(v.provenance.source.executionId)}>Open source execution</button>
+      <p>Execution {v.provenance.source.executionId}</p>
+      {"background" in v.provenance && v.provenance.background && <p>
+        Task {v.provenance.background.taskId} · Version {v.provenance.background.taskVersionId} · Run {v.provenance.background.taskRunId}
+      </p>}
+      <p>Evidence references · {v.provenance.evidence.length} · Knowledge citations · {v.provenance.citations.length}</p>
+      {"background" in v.provenance && v.provenance.background ? <a href={taskHref({ kind: "execution", ws,
+        generation: artifact.generation,id: v.provenance.source.executionId })}>Open source execution</a> :
+        <button className="quiet" onClick={() => read.isCurrent() && source(v.provenance.source.executionId)}>Open source execution</button>}
     </> : <>
       <p>{v.provenance.source.scoutId} v{v.provenance.source.scoutVersion} · Trigger v{v.provenance.triggerVersion}</p>
       <OriginalReport client={client} ws={ws} source={source} triggerId={v.provenance.source.triggerId} reportId={v.provenance.reportId} valid={read.isCurrent}/>

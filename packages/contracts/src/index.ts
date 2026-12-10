@@ -14,7 +14,9 @@ import { TemplateConfigurationDto, TemplateDetailDto, TemplateListDto, TemplateP
 export * from "./trigger";
 export * from "./agent-task";
 export * from "./task-monitoring";
+export * from "./task-monitoring-evidence";
 import { ConversationNotificationPageDto, NotificationConversationDto, TaskInteractionOriginDto, NotificationListQueryDto, NotificationPageDto, TaskNotificationDto } from "./task-monitoring";
+export { serializeReport } from "./report-export";
 import { AgentTaskVersionDto, AgentTaskInspectionDto, TaskReviewDto, TaskReviewReceiptDto, TaskCreateDto, TaskCreationReceiptDto, TaskInspectionListDto, TaskOptionsDto,
   TaskVersionDto, TaskLifecycleDto, TaskRunNowDto, TaskWebhookDto, TaskRunDto, ReviewTaskBackgroundDto, ConfirmTaskBackgroundDto,
   TaskBackgroundReviewReceiptDto, TaskBackgroundConsentReceiptDto, TaskCommandDto } from "./agent-task";

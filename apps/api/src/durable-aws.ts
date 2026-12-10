@@ -2,7 +2,7 @@ import type { ProtectedToolGateway } from "@agentcontext/application/execution";
 import { currentExecutionPolicy, PersistenceError, type Attribution, type AwsDisclosureAuthority, type MongoExecutionStore, type MongoExecutionTools,
   type ToolCheck, type TransactionContext } from "@agentcontext/adapters-mongodb";
 import { isProtectedAwsInvestigation, lambdaToolContracts, lambdaToolOperation } from "@agentcontext/contracts/lambda-tools";
-import type { ToolDefinition } from "@agentcontext/domain";
+import type { ToolDefinition, TriggerVersion } from "@agentcontext/domain";
 import type { ExecutionFence, ExecutionRecord } from "@agentcontext/domain/execution";
 import type { CompositionDefinitions, RuntimeApprovals } from "@agentcontext/ports";
 import type { ToolGateway } from "@agentcontext/ports/execution";
@@ -57,13 +57,13 @@ export function awsToolCheck(supportsApprovals: boolean, checkTaskTool?: CheckTa
 }
 
 export function workerAws(store: MongoExecutionStore,execution: ExecutionRecord,fence: ExecutionFence,
-  catalog: CompositionDefinitions,control: DurableAwsControls,checkTaskTool?: CheckTaskTool) {
-  if (!isProtectedAwsInvestigation(execution.compositionSnapshot) || (!!execution.trigger !== !!checkTaskTool)) return deny();
+  catalog: CompositionDefinitions,control: DurableAwsControls,checkTaskTool?: CheckTaskTool,taskVersion?: TriggerVersion) {
+  if (!isProtectedAwsInvestigation(execution.compositionSnapshot) || (!!execution.trigger !== !!checkTaskTool) || (!!execution.background !== !!taskVersion)) return deny();
   const effects = control.effects(store,fence,awsToolCheck(!!control.approvals,checkTaskTool));
   if (!effects.readProtected) throw new PersistenceError("unavailable");
   const approvals: RuntimeApprovals = control.approvals?.(store,fence) ?? {
     assess: async () => null, evidence: async () => () => false, request: async () => deny(), consume: async () => deny()
   };
   return { effects,ledger: durableToolLedger(execution,catalog,effects),approvals,
-    tools: control.gateway.forDurableProtectedReads(execution,approvals,tool => !!lambdaToolOperation(tool)) };
+    tools: control.gateway.forDurableProtectedReads(execution,approvals,tool => !!lambdaToolOperation(tool),taskVersion) };
 }

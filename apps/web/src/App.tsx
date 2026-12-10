@@ -172,7 +172,9 @@ function SessionApp({ runtimeMode, client, replaceRealm, replaceScenarioRealm, h
   const gitHubReturn = runtimeMode === "live" ? initialGitHubReturn : null;
   const [page, setPage] = useState(gitHubReturn ? "Organisation" : handoff ? "Overview" : "Agents");
   const [taskHash, setTaskHash] = useState(() => window.location.hash);
-  const taskLink = runtimeMode === "live" ? undefined : readTaskLink(taskHash);
+  const durableTasks = runtimeMode === "live" && import.meta.env.VITE_ENABLE_DURABLE_TASKS === "true";
+  const tasksAvailable = runtimeMode !== "live" || durableTasks;
+  const taskLink = tasksAvailable ? readTaskLink(taskHash) : undefined;
   const sourceLink = readCitationLink(taskHash);
   const active = sourceLink ? "Collections" : !taskLink ? page : taskLink.kind === "task" ? "Tasks" : taskLink.kind === "execution" ? "Task execution" : "Notifications";
   useEffect(() => {
@@ -288,7 +290,7 @@ function SessionApp({ runtimeMode, client, replaceRealm, replaceScenarioRealm, h
   const pages = governancePages(workspace, orgOwner);
   const available = (item: string) => item === "AWS connectors"
     ? orgOwner || (workspace?.type === "agent" && workspace.access.canAccessResources)
-    : item === "Tasks" ? runtimeMode !== "live"
+    : item === "Tasks" ? tasksAvailable
     : !Object.hasOwn(pages, item) || pages[item as keyof typeof pages];
   const taskWorkspace = workspace?.type === "agent" && workspace.status === "active" && workspace.access.canAccessResources ? workspace.id : undefined;
   const taskScope = JSON.stringify([currentUser.organisationId, currentUser.id, taskWorkspace]);
@@ -318,7 +320,7 @@ function SessionApp({ runtimeMode, client, replaceRealm, replaceScenarioRealm, h
             {!workspace && <option value="">No accessible workspace</option>}
             {workspaces.data?.map((item) => <option key={item.id} value={item.id}>{item.name}{!item.access.canAccessResources ? " (admin only)" : ""}</option>)}
           </select></label>
-          {runtimeMode !== "live" && <Suspense fallback={null}>
+          {tasksAvailable && <Suspense fallback={null}>
             <NotificationEntry key={taskScope} client={client} ws={taskWorkspace} active={active === "Notifications"} open={() => setActive("Notifications")} />
           </Suspense>}
           <span className="mode" data-testid="runtime-mode">{runtimeMode} mode</span>
@@ -336,14 +338,14 @@ function SessionApp({ runtimeMode, client, replaceRealm, replaceScenarioRealm, h
         <ErrorMessage error={logout.error || workspaces.error} />
         {workspaces.isLoading && <p>Loading workspaces...</p>}
         <Suspense fallback={<p>Loading workspace panel...</p>}>
-        {taskPage && runtimeMode !== "live" && (taskWorkspace && (!taskLink || taskLink.ws === taskWorkspace) ? (() => {
+        {taskPage && tasksAvailable && (taskWorkspace && (!taskLink || taskLink.ws === taskWorkspace) ? (() => {
           const scope = { client, ws: taskWorkspace };
-          const props = { ...scope, mode: runtimeMode, owner: currentUser.displayName, storageKey: `agentcontext-task-management/v1/${runtimeMode}/${taskScope}`,
+          const props = { ...scope, mode: runtimeMode === "live" ? "simulated" as const : runtimeMode, durable: durableTasks, owner: currentUser.displayName, storageKey: `agentcontext-task-management/v1/${runtimeMode}/${taskScope}`,
             consent: () => setActive("AWS connectors") };
           if (taskLink?.kind === "task") return <TaskDetails key={taskScope + taskHash} {...props} link={taskLink} back={() => setActive("Tasks")} />;
           if (taskLink?.kind === "notification") return <NotificationDetails key={taskScope + taskHash} {...scope} link={taskLink} />;
           if (taskLink?.kind === "conversation") return <PrivateNotificationConversation key={taskScope + taskHash} {...scope} link={taskLink} openOrigin={id => { setLaunch({ ws: taskWorkspace, id }); setActive("My Agents"); }} />;
-          if (taskLink?.kind === "execution") return <TaskExecution key={taskScope + taskHash} {...scope} mode={runtimeMode} link={taskLink} />;
+          if (taskLink?.kind === "execution") return <TaskExecution key={taskScope + taskHash} {...scope} mode={runtimeMode === "live" ? "durable" : runtimeMode} link={taskLink} />;
           if (active === "Tasks") return <TaskManagement key={taskScope} {...props} />;
           return <NotificationCentre key={taskScope + taskHash} {...scope} initialTask={taskLink?.task} />;
         })() : !workspaces.isLoading && <section className="stack"><h2>{active}</h2>

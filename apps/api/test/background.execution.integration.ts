@@ -183,7 +183,11 @@ it("accepts reviewed consent through the existing authenticated task API",async 
     const host = await openDurableIam(f.config,{ organisationId: f.t.organisationId,origin: "https://iam.example.test",
       clock: f.deps.clock,execution: f.deps });
     try {
-      const path = "/api/v1/workspaces/"+f.t.workspaceId+"/tasks/"+f.taskId+"/background-consent";
+      const taskPath = "/api/v1/workspaces/"+f.t.workspaceId+"/tasks/"+f.taskId;
+      const path = taskPath+"/background-consent";
+      const read = () => host.app.inject({ method: "GET",url: taskPath,headers: f.headers });
+      const lifecycle = (action: "pause" | "resume",expectedRevision: number) => host.app.inject({ method: "POST",
+        url: taskPath+"/lifecycle",headers: f.headers,payload: { action,expectedRevision,generation: 1,expectedVersionId: f.command.expectedVersionId } });
       expect((await host.app.inject({ method: "POST",url: path+"/review",payload: f.command })).statusCode).toBe(401);
       const review = await host.app.inject({ method: "POST",url: path+"/review",headers: f.headers,payload: f.command });
       expect(review.statusCode).toBe(200);
@@ -195,8 +199,19 @@ it("accepts reviewed consent through the existing authenticated task API",async 
       const confirmed = await host.app.inject({ method: "POST",url: path,headers: f.headers,payload: requested });
       expect(confirmed.statusCode).toBe(200);
       expect(apiContract.confirmTaskBackground.responses[200].parse(confirmed.json()).data.principalId).toMatch(/^task-principal-/u);
+      expect((await read()).json()).toMatchObject({ data: { status: "active",background: { status: "active" } } });
+      expect((await lifecycle("pause",2)).statusCode).toBe(200);
+      expect((await read()).json()).toMatchObject({ data: { status: "paused",actions: expect.arrayContaining(["resume","cancel"]) } });
+      expect((await lifecycle("resume",3)).statusCode).toBe(200);
+      const manual = () => host.app.inject({ method: "POST",url: taskPath+"/run-now",headers: f.headers,
+        payload: { operationId: "manual-test-id",generation: 1,expectedRevision: 4,expectedVersionId: f.command.expectedVersionId } });
+      const accepted = await manual();
+      expect(accepted.statusCode).toBe(202);
+      expect((await manual()).json()).toEqual(accepted.json());
+      const runs = await host.app.inject({ method: "GET",url: taskPath+"/runs",headers: f.headers });
+      expect(runs.json()).toMatchObject({ data: [{ id: accepted.json().data.runId,source: "manual",status: "queued" }] });
       const revoke = await host.app.inject({ method: "POST",url: path+"/revoke",headers: f.headers,
-        payload: { expectedRevision: 2,expectedVersionId: f.command.expectedVersionId,generation: 1 } });
+        payload: { expectedRevision: 5,expectedVersionId: f.command.expectedVersionId,generation: 1 } });
       expect(revoke.statusCode).toBe(200);
       expect((await f.read())?.task?.backgroundConsent?.revokedAt).toBe(timestamp);
     } finally { await host.close(); }

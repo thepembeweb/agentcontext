@@ -2,14 +2,21 @@ import { createHash,generateKeyPairSync,randomUUID } from "node:crypto";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect,it,vi } from "vitest";
-import { awsProjectionKeyDigest,awsProjectionSigner,awsProjectionTrust,fingerprint,IamPlatform,IamState,MongoCredentialLifecycle,MongoExecutionApprovals,MongoExecutionPolicies,MongoExecutionStore,MongoExecutionTools,MongoGraphState,PersistenceError } from "@agentcontext/adapters-mongodb";
-import { canonicalJson,jiraCreate,lambdaDataset,lambdaResource,sha256,type ApprovalBinding,type ConnectorTarget,type ModelJsonObject,type ToolPermissionPolicy } from "@agentcontext/domain";
+import { awsProjectionKeyDigest,awsProjectionSigner,awsProjectionTrust,currentAwsToolDisclosure,fingerprint,IamPlatform,IamState,MongoCredentialLifecycle,MongoExecutionApprovals,MongoExecutionOutbox,MongoTriggers,MongoExecutionPolicies,MongoExecutionStore,MongoExecutionTools,MongoGraphState,PersistenceError } from "@agentcontext/adapters-mongodb";
+import { canonicalJson,jiraCreate,lambdaDataset,lambdaResource,occurrenceExecutionId,sha256,type ApprovalBinding,type ConnectorTarget,type ModelJsonObject,type ToolPermissionPolicy } from "@agentcontext/domain";
 import { InvestigationReportDto, type InvestigationReport } from "@agentcontext/contracts/investigation";
 import { CheckpointJsonDto } from "@agentcontext/contracts/execution";
 import { openSdkInvestigation } from "./aws-tools-graph";
 import { openAwsHistoryReplica } from "./aws-history-fixture";
 import { awsToolCheck, workerAws } from "../../api/src/durable-aws";
-import { executionAuthority } from "../../api/src/durable-execution";
+import { executionAuthority, openDurableExecution,type DurableExecutionDependencies } from "../../api/src/durable-execution";
+import { taskAuthoring } from "../../api/src/task-background-authoring";
+import { openBackgroundArtifacts } from "../../api/src/task-background-artifacts";
+import { deliverBackgroundNotification,openBackgroundNotifications } from "../../api/src/task-background-delivery";
+import type { ArtifactContentRead,ContentIdentity } from "@agentcontext/ports";
+import { durableTaskAdmission } from "../../api/src/task-background-admission";
+import { checkBackgroundExecution,grantTaskBackground,protectedBackgroundCredentials,reviewTaskBackground } from "../../api/src/task-background-authority";
+import { event as taskEvent,initial as initialTask } from "../../../packages/adapters-mongodb/test/task-fixture";
 import { controlledLambdaProfile, openControlledLambdaGraph } from "../../api/src/aws-controlled-graph";
 import { acceptancePlan, planDigest } from "../src/aws-acceptance-plan";
 import { protectedAwsClient, protectedAwsServer } from "../../api/src/aws-workload-channel";
@@ -147,11 +154,166 @@ async function admit(f: Awaited<ReturnType<typeof installation>>,sdk?: {
     unwired: (who = actor) => new MongoExecutionTools(new MongoExecutionStore(f.peer,who,1,authority,trustedClock,ids),lease.lease,check) };
 }
 
+it("uses the configured provider only for the exact consented task, then fences credential revocation",async () => {
+  const f = await installation();
+  try {
+    const capabilities = [lambdaToolContracts.inventory.capability,lambdaToolContracts.configuration.capability];
+    await f.primary.setup.enrollWorkspace(f.actor,f.initial.id,{ ...f.selection,resources: [{ ...f.selection.resources[0]!,capabilities }] });
+    await f.primary.setup.activateEnrollment(f.actor,f.initial.id);
+    const selected = await f.primary.lifecycle.active(f.actor,f.binding,f.use);
+    const { providerResourceId: arn,region } = f.request;
+    const providerRead = vi.fn(async () => ({ $metadata: {},FunctionArn: arn,FunctionName: "checkout",MemorySize: 512,
+      Timeout: 8,Version: "$LATEST",Runtime: "java21" as const }));
+    let now = clock.now().getTime();
+    const taskClock = { now: () => new Date(now) };
+    const worker = sdkFixture(f,{ configuration: providerRead,
+      list: async () => ({ $metadata: {},Functions: [{ FunctionArn: arn,FunctionName: "checkout" }] }) },undefined,taskClock);
+    const graph = await openSdkInvestigation(f,worker,selected,arn,region,ids,taskClock,capabilities);
+    const { trust,sign } = projectionKeys(fingerprint("background-credential-fixture"));
+    const enrollment = await f.primary.setup.acceptanceEnrollmentDigest(f.actor,f.initial.id);
+    const metadata = new MongoCredentialLifecycle(f.runtime,taskClock,ids,credentialPermission(taskClock),undefined,
+      testProvider,undefined,enrollment.enrollmentDigest);
+    const aws: typeof graph.aws = {
+      gateway: graph.aws.gateway,
+      effects(store,fence,check) {
+        return new MongoExecutionTools(store,fence,check,metadata,undefined,undefined,async (input,signal) => {
+          const protectedStore = new MongoExecutionStore(f.peer,store.actor,1,executionAuthority(deps),taskClock,ids,signal);
+          const effects = worker.toolEffects(protectedStore,fence,check);
+          const value = await effects.readProtected!(input,signal);
+          return effects.protectedProjection(input.receipt,value,{ signal,remainingMS: () => signal.aborted ? 0 : input.timeoutMs },sign);
+        },trust);
+      },
+      checkDisclosure(tx,actor,execution,time,authority) {
+        if (!authority) throw new PersistenceError("not_found");
+        return currentAwsToolDisclosure(tx,actor,execution,metadata,time,{ authority,trust,
+          check: awsToolCheck(false,async _tx => {
+            await checkBackgroundExecution(_tx,actor,execution,deps,true);
+            return true;
+          }),invocationLimit: graph.dependencies.ceilings.maxToolInvocations });
+      }
+    };
+    const deps: DurableExecutionDependencies = { ...graph.dependencies,aws,background: protectedBackgroundCredentials(aws,metadata) };
+    const task = initialTask("protected-checkout");
+    const recipient = { ...f.actor,requestId: "protected-task-recipient" };
+    const { organisationId,workspaceId,principalId } = f.actor;
+    const scope = { organisationId,workspaceId,ownerId: principalId,generation: 1 };
+    const dueAt = new Date(now + 60_000).toISOString();
+    Object.assign(task.definition,scope,{ principalId,nextDue: dueAt });
+    const version = task.versions[0]!;
+    version.composition = graph.snapshot;
+    version.input = { agentProfileId: graph.snapshot.agentProfileId,agentProfileVersionId: graph.snapshot.agentProfileVersionId,
+      selectionRevision: 0,consentIds: capabilities.map(value => "checkout-"+value.replace(":","-")),investigation: { question: "Inspect the checkout Lambda memory and timeout configuration in af-south-1." },
+      schedule: { kind: "interval",minutes: 60 } };
+    version.bindings = capabilities.map((capability,index) => ({ providerResourceId: arn,region,capability,
+      connectorId: f.binding.connectorId,consentId: version.input.consentIds[index]!,credentialVersion: selected.revision,delegationId: null }));
+    const destination = await f.runtime.transaction("background-recipient-create",async tx =>
+      (await (await openBackgroundNotifications(tx,scope,deps,f.actor)).createConversation(recipient,workspaceId,() => true)).data);
+    const taskVersion = task.task!.versions[0]!;
+    Object.assign(taskVersion.configuration,{ trigger: version.input,instructions: "Summarize the verified configuration and explain missing observations.",
+      requestedBudgets: graph.dependencies.ceilings,notificationPolicy: { kind: "recurring_report",
+        destination: { kind: "conversation",conversationId: destination.id },quietHours: { start: "00:00",end: "00:02",timeZone: "UTC" } } });
+    await f.runtime.transaction("seed-credential-task",async tx => {
+      const repo = await MongoTriggers.open(tx,scope);
+      const author = taskAuthoring(tx,scope,f.actor,"background-authoring",repo,deps,() => true);
+      const options = await author.options();
+      expect(options.choices).toHaveLength(1);
+      const { agentProfileId,agentProfileVersionId,selectionRevision,consentIds } = options.choices[0]!;
+      const config = { ...taskVersion.configuration,trigger: { ...version.input,agentProfileId,agentProfileVersionId,selectionRevision,consentIds } };
+      expect((await author.review(config,1)).scope).toMatchObject({ resource: arn,region });
+      await expect(author.create(config,1,"task-draft",true)).rejects.toMatchObject({ code: "conflict" });
+      const draft = await author.create(config,1,"task-draft",false);
+      expect(draft.task).toMatchObject({ status: "draft",nextRunAt: null });
+      expect(await author.create(config,1,"task-draft",false)).toEqual(draft);
+      expect(author.recover("task-draft")).toEqual(draft);
+      expect(await author.replace(draft.task.id,{ generation: 1,expectedRevision: 1,expectedVersionId: draft.versionId,
+        configuration: { ...config,name: "Reviewed replacement" } })).toEqual({ changed: true });
+      expect(repo.task(draft.task.id)?.task?.versions.map(v => v.configuration.name)).toEqual([config.name,"Reviewed replacement"]);
+      expect(await repo.commit(task,0,{ ...taskEvent("credential-task","protected-checkout"),organisationId,workspaceId,
+        actorId: principalId },() => true)).toBe(true);
+    });
+    await expect(f.primary.lifecycle.active(f.actor,f.binding,{ ...f.use,purpose: "background" })).rejects.toMatchObject({ code: "not_found" });
+    const request = { generation: 1,expectedRevision: 1,expectedVersionId: "protected-checkout-v1",
+      expiresAt: new Date(now + 600_000).toISOString() };
+    const review = await f.runtime.transaction("review-protected-task",tx => reviewTaskBackground(tx,f.actor,"protected-checkout",request,deps));
+    const consent = await f.runtime.transaction("grant-protected-task",tx => grantTaskBackground(tx,f.actor,"protected-checkout",
+      { ...request,confirmed: true,reviewedDigest: review.reviewedDigest },deps));
+    now += 60_000;
+    const admission = durableTaskAdmission(f.runtime,deps);
+    const wake = await admission.scheduled({ organisationId,workspaceId,triggerId: task.definition.id,version: 1,generation: 1,scheduleRevision: 1,dueAt });
+    if (wake.status === "obsolete") throw Error("Task not admitted");
+    const executionId = occurrenceExecutionId(wake.occurrenceId);
+    const intent = await f.db.collection("exec_outbox").findOne({ executionId });
+    const actor = await new MongoExecutionOutbox(f.runtime,taskClock).resolve({ executionId,simulationGeneration: 1 },intent!.logicalId);
+    expect(actor?.sessionId).toBe(consent.principalId);
+    const host = await openDurableExecution(f.runtime,actor!,1,deps);
+    const result = await host.run(executionId,"background-credential-worker",60_000,new AbortController().signal);
+    const invocations = await f.db.collection("exec_invocations").find({ executionId },
+      { projection: { _id: 0,"value.status": 1,"value.tool": 1 } }).toArray();
+    const terminal = result.status === "updated" ? result.execution.terminalOutcome : null;
+    expect(terminal?.status,JSON.stringify({ terminal: terminal?.status === "failed" ? terminal.code : terminal?.status,
+      invocations,providerReads: providerRead.mock.calls.length })).toBe("succeeded");
+    expect(providerRead).toHaveBeenCalledTimes(1);
+    expect(await admission.settle(actor!,executionId,1)).toBe(true);
+    expect(await host.store.content(executionId,"result")).toMatchObject({ executionId,status: "observed" });
+    const notice = await f.db.collection("task_deliveries").findOne({ ...scope });
+    expect(notice?.delivery).toMatchObject({ status: "pending",attempts: 0 });
+    await deliverBackgroundNotification(f.peer,deps);
+    expect(await f.db.collection("task_deliveries").findOne({ id: notice!.id })).toMatchObject({
+      delivery: { status: "deferred",attempts: 0 } });
+    now += 60_000;
+    expect(await deliverBackgroundNotification(f.runtime,deps)).toBe(true);
+    expect(await deliverBackgroundNotification(f.peer,deps)).toBe(false);
+    expect(await f.db.collection("task_messages").countDocuments({ ...scope,published: true })).toBe(1);
+    const read = await f.peer.transaction("background-recipient-inbox",async tx => {
+      const service = await openBackgroundNotifications(tx,scope,deps,f.actor);
+      const messages = await service.conversationMessages(recipient,workspaceId,destination.id,undefined,() => true);
+      expect(messages.data.items).toHaveLength(1);
+      return (await service.read(recipient,workspaceId,notice!.id,() => true,true)).data;
+    });
+    expect(read).toMatchObject({ executionId,taskRunId: wake.taskRunId,readAt: taskClock.now().toISOString(),
+      delivery: { status: "delivered",attempts: 1 } });
+
+    const objects = new Map<string,string>();
+    const storage = async () => ({ graceMs: 60_000,objects: {
+      async prepare(ref: ContentIdentity,text: string) {
+        if (ref.digest !== await sha256(text)) throw Error("digest mismatch");
+        objects.set(ref.digest,text);
+        return (current: () => boolean) => current() ? "committed" as const : "unavailable" as const;
+      },
+      async read(ref: ContentIdentity): Promise<ArtifactContentRead> {
+        const text = objects.get(ref.digest);
+        return text ? { status: "available",text,current: () => true } : { status: "unavailable" };
+      },
+      async currentObjectVersion(ref: ContentIdentity) { return objects.has(ref.digest) ? "fixture-version" : null; },
+      async removeObjectVersion(ref: ContentIdentity) { objects.delete(ref.digest); }
+    } });
+    const artifacts = await openBackgroundArtifacts(f.runtime,scope,f.actor,deps,storage);
+    const capture = { source: { kind: "lambda-investigation" as const,executionId },generation: 1,idempotencyKey: "background-capture" };
+    const saved = await artifacts.capture(recipient,workspaceId,capture,() => true);
+    const reopened = await openBackgroundArtifacts(f.peer,scope,f.actor,deps,storage);
+    expect((await reopened.capture(recipient,workspaceId,capture,() => true)).data).toEqual(saved.data);
+    const exact = await reopened.exact(recipient,workspaceId,saved.data.artifactId,saved.data.version,() => true);
+    expect(exact.data.provenance).toMatchObject({ source: capture.source,background: { taskRunId: wake.taskRunId,taskId: "protected-checkout",
+      principalId: consent.principalId,taskVersionId: wake.taskVersionId } });
+    const exported = await reopened.exportVersion(recipient,workspaceId,saved.data.artifactId,saved.data.version,"json",1,() => true);
+    expect(JSON.parse(exported.data.text)).toMatchObject({ content: { executionId } });
+
+    await f.primary.lifecycle.revoke(f.actor,f.binding,selected.revision,"background-rotation");
+    await expect(reopened.exact(recipient,workspaceId,saved.data.artifactId,saved.data.version,() => true)).rejects.toThrow("unavailable");
+    await expect(f.peer.transaction("background-withheld-inbox",async tx =>
+      (await (await openBackgroundNotifications(tx,scope,deps,f.actor)).list(recipient,workspaceId,{},() => true)).data))
+      .resolves.toEqual({ items: [],next: null,unread: 0 });
+    await expect(host.store.content(executionId,"result")).rejects.toMatchObject({ code: "not_found" });
+    expect(JSON.stringify(await f.db.collection("task_triggers").findOne({ id: task.definition.id }))).not.toContain(selected.reference.versionId);
+    expect(await f.db.collection("exec_outbox").findOne({ executionId })).not.toHaveProperty("credential");
+  } finally { await f.close(); }
+},240_000);
+
 type Installation = Awaited<ReturnType<typeof installation>>;
 
-function sdkFixture(f: Installation, sdk: Partial<AwsToolTransport>, observations?: AwsToolObservation[]) {
+function sdkFixture(f: Installation, sdk: Partial<AwsToolTransport>, observations?: AwsToolObservation[], testClock = clock) {
   const unexpected = async () => { throw Error("unexpected SDK request"); };
-  return new AwsCredentialActionWorker(clock,ids,f.config,f.primary.lifecycle,f.primary.storage,f.fixture.transport,
+  return new AwsCredentialActionWorker(testClock,ids,f.config,f.primary.lifecycle,f.primary.storage,f.fixture.transport,
     unexpected,{ configuration: unexpected, list: unexpected, metrics: unexpected, logs: unexpected, ...sdk },
     observations && (observation => { observations.push(observation); }));
 }

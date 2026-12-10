@@ -1,7 +1,7 @@
 import { expect, it } from "vitest";
 import { notificationConformance, taskRepositoryConformance } from "./task-conformance";
 import { MongoTaskNotifications } from "../src/task-notifications";
-import { taskIndexes } from "../src/task-schema";
+import { taskDeliveryIndexes,taskIndexes } from "../src/task-schema";
 import { retireTaskSchedules } from "../src/task-retention";
 import { MongoInfrastructure } from "../src/connection";
 import { applyMigrations, migrationStatus, validateRecords, verifyIndexes } from "../src/migrations";
@@ -220,12 +220,14 @@ it("installs and verifies all task indexes through the registry and rejects inva
   const f = await testDatabase(false);
   try {
     await applyMigrations(f.runtime,clock);
-    const groups = new Set(taskIndexes.map(i => i.collection));
+    const indexes = [...taskIndexes,...taskDeliveryIndexes];
+    const groups = new Set(indexes.map(i => i.collection));
     expect(groups.size).toBe(8);
     expect(taskIndexes).toHaveLength(12);
+    expect(indexes).toHaveLength(13);
     for (const name of groups) {
       const actual = (await f.db.collection(name).indexes()).filter(i => i.name !== "_id_");
-      const required = taskIndexes.filter(i => i.collection === name);
+      const required = indexes.filter(i => i.collection === name);
       expect(actual).toHaveLength(required.length);
       for (const spec of required) {
         const index = actual.find(i => i.name === spec.name);
@@ -237,6 +239,29 @@ it("installs and verifies all task indexes through the registry and rejects inva
       await expect(validateRecords(f.db)).rejects.toMatchObject({ code: "invalid_record" });
       await table.deleteOne({ _id: invalid.insertedId });
     }
+    const applied = await migrationStatus(f.db);
+    expect(applied?.applied.at(-1)).toMatchObject({ id: "014-durable-task-delivery" });
+    await applyMigrations(f.runtime,clock);
+    expect(await migrationStatus(f.db)).toEqual(applied);
+
+    const id = "retained-delivery", deliveries = f.db.collection("task_deliveries");
+    const retained = { ...owner,id,schemaVersion: 1,revision: 1,readAt: null,delivery: { id: "delivery-"+id,notificationId: id,
+      status: "pending",reason: null,attempts: 0,lastAttemptAt: null,nextAttemptAt: null,reference: null,
+      history: [{ at: timestamp,status: "pending",reason: null }] } };
+    await deliveries.insertOne(retained);
+    const registry = f.db.collection<{ _id: string; applied: NonNullable<typeof applied>["applied"]; outcome: string }>("schema_control");
+    const preceding = applied!.applied.slice(0,-1);
+    await deliveries.dropIndex("due_task_delivery");
+    await registry.updateOne({ _id: "registry" },{ $set: { applied: preceding } });
+    await applyMigrations(f.runtime,clock);
+    expect(await deliveries.findOne({ id })).toMatchObject(retained);
+    expect((await migrationStatus(f.db))?.applied).toEqual(applied?.applied);
+
+    // Represent an interrupted index build whose index committed before its registry entry.
+    await registry.updateOne({ _id: "registry" },{ $set: { applied: preceding,outcome: "failed" } });
+    await applyMigrations(f.runtime,clock);
+    expect(await deliveries.findOne({ id })).toMatchObject(retained);
+    expect((await migrationStatus(f.db))?.applied).toEqual(applied?.applied);
     const schedules = f.db.collection("task_schedules");
     await schedules.dropIndex("due_schedule");
     await expect(verifyIndexes(f.db)).rejects.toMatchObject({ code: "incompatible_index" });

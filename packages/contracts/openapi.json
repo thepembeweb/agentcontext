@@ -193,6 +193,7 @@
                                     "region": {
                                       "type": "string",
                                       "enum": [
+                                        "af-south-1",
                                         "eu-west-1",
                                         "us-east-1",
                                         "us-west-2"
@@ -293,7 +294,8 @@
                                     "enum": [
                                       "AUTHORITY_UNAVAILABLE",
                                       "DESTINATION_UNAVAILABLE",
-                                      "DELIVERY_UNAVAILABLE"
+                                      "DELIVERY_UNAVAILABLE",
+                                      "DELIVERY_EXPIRED"
                                     ],
                                     "nullable": true
                                   },
@@ -328,7 +330,8 @@
                                           "enum": [
                                             "AUTHORITY_UNAVAILABLE",
                                             "DESTINATION_UNAVAILABLE",
-                                            "DELIVERY_UNAVAILABLE"
+                                            "DELIVERY_UNAVAILABLE",
+                                            "DELIVERY_EXPIRED"
                                           ],
                                           "nullable": true
                                         }
@@ -920,6 +923,7 @@
                               "region": {
                                 "type": "string",
                                 "enum": [
+                                  "af-south-1",
                                   "eu-west-1",
                                   "us-east-1",
                                   "us-west-2"
@@ -1020,7 +1024,8 @@
                               "enum": [
                                 "AUTHORITY_UNAVAILABLE",
                                 "DESTINATION_UNAVAILABLE",
-                                "DELIVERY_UNAVAILABLE"
+                                "DELIVERY_UNAVAILABLE",
+                                "DELIVERY_EXPIRED"
                               ],
                               "nullable": true
                             },
@@ -1055,7 +1060,8 @@
                                     "enum": [
                                       "AUTHORITY_UNAVAILABLE",
                                       "DESTINATION_UNAVAILABLE",
-                                      "DELIVERY_UNAVAILABLE"
+                                      "DELIVERY_UNAVAILABLE",
+                                      "DELIVERY_EXPIRED"
                                     ],
                                     "nullable": true
                                   }
@@ -1640,6 +1646,7 @@
                               "region": {
                                 "type": "string",
                                 "enum": [
+                                  "af-south-1",
                                   "eu-west-1",
                                   "us-east-1",
                                   "us-west-2"
@@ -1740,7 +1747,8 @@
                               "enum": [
                                 "AUTHORITY_UNAVAILABLE",
                                 "DESTINATION_UNAVAILABLE",
-                                "DELIVERY_UNAVAILABLE"
+                                "DELIVERY_UNAVAILABLE",
+                                "DELIVERY_EXPIRED"
                               ],
                               "nullable": true
                             },
@@ -1775,7 +1783,8 @@
                                     "enum": [
                                       "AUTHORITY_UNAVAILABLE",
                                       "DESTINATION_UNAVAILABLE",
-                                      "DELIVERY_UNAVAILABLE"
+                                      "DELIVERY_UNAVAILABLE",
+                                      "DELIVERY_EXPIRED"
                                     ],
                                     "nullable": true
                                   }
@@ -3331,6 +3340,7 @@
                                         "region": {
                                           "type": "string",
                                           "enum": [
+                                            "af-south-1",
                                             "eu-west-1",
                                             "us-east-1",
                                             "us-west-2"
@@ -3431,7 +3441,8 @@
                                         "enum": [
                                           "AUTHORITY_UNAVAILABLE",
                                           "DESTINATION_UNAVAILABLE",
-                                          "DELIVERY_UNAVAILABLE"
+                                          "DELIVERY_UNAVAILABLE",
+                                          "DELIVERY_EXPIRED"
                                         ],
                                         "nullable": true
                                       },
@@ -3466,7 +3477,8 @@
                                               "enum": [
                                                 "AUTHORITY_UNAVAILABLE",
                                                 "DESTINATION_UNAVAILABLE",
-                                                "DELIVERY_UNAVAILABLE"
+                                                "DELIVERY_UNAVAILABLE",
+                                                "DELIVERY_EXPIRED"
                                               ],
                                               "nullable": true
                                             }
@@ -4395,6 +4407,7 @@
                               "region": {
                                 "type": "string",
                                 "enum": [
+                                  "af-south-1",
                                   "eu-west-1",
                                   "us-east-1",
                                   "us-west-2"
@@ -6738,6 +6751,7 @@
                                   "region": {
                                     "type": "string",
                                     "enum": [
+                                      "af-south-1",
                                       "eu-west-1",
                                       "us-east-1",
                                       "us-west-2"
@@ -6846,6 +6860,39 @@
                               ]
                             },
                             "maxItems": 5
+                          },
+                          "background": {
+                            "type": "object",
+                            "properties": {
+                              "status": {
+                                "type": "string",
+                                "enum": [
+                                  "required",
+                                  "active",
+                                  "expired",
+                                  "revoked",
+                                  "reauthorization-required"
+                                ]
+                              },
+                              "expiresAt": {
+                                "type": "string",
+                                "format": "date-time",
+                                "nullable": true
+                              },
+                              "revision": {
+                                "type": "integer",
+                                "minimum": -9007199254740991,
+                                "exclusiveMinimum": 0,
+                                "maximum": 9007199254740991,
+                                "nullable": true
+                              }
+                            },
+                            "required": [
+                              "status",
+                              "expiresAt",
+                              "revision"
+                            ],
+                            "additionalProperties": false
                           }
                         },
                         "required": [
@@ -9961,6 +10008,7 @@
                             "region": {
                               "type": "string",
                               "enum": [
+                                "af-south-1",
                                 "eu-west-1",
                                 "us-east-1",
                                 "us-west-2"
@@ -11879,6 +11927,7 @@
                                 "region": {
                                   "type": "string",
                                   "enum": [
+                                    "af-south-1",
                                     "eu-west-1",
                                     "us-east-1",
                                     "us-west-2"
@@ -11987,6 +12036,39 @@
                             ]
                           },
                           "maxItems": 5
+                        },
+                        "background": {
+                          "type": "object",
+                          "properties": {
+                            "status": {
+                              "type": "string",
+                              "enum": [
+                                "required",
+                                "active",
+                                "expired",
+                                "revoked",
+                                "reauthorization-required"
+                              ]
+                            },
+                            "expiresAt": {
+                              "type": "string",
+                              "format": "date-time",
+                              "nullable": true
+                            },
+                            "revision": {
+                              "type": "integer",
+                              "minimum": -9007199254740991,
+                              "exclusiveMinimum": 0,
+                              "maximum": 9007199254740991,
+                              "nullable": true
+                            }
+                          },
+                          "required": [
+                            "status",
+                            "expiresAt",
+                            "revision"
+                          ],
+                          "additionalProperties": false
                         }
                       },
                       "required": [
@@ -13730,6 +13812,7 @@
                               "region": {
                                 "type": "string",
                                 "enum": [
+                                  "af-south-1",
                                   "eu-west-1",
                                   "us-east-1",
                                   "us-west-2"
@@ -19397,6 +19480,7 @@
                                     "region": {
                                       "type": "string",
                                       "enum": [
+                                        "af-south-1",
                                         "eu-west-1",
                                         "us-east-1",
                                         "us-west-2"
@@ -22526,6 +22610,45 @@
                                   "required": [
                                     "kind",
                                     "executionId"
+                                  ],
+                                  "additionalProperties": false
+                                },
+                                "background": {
+                                  "type": "object",
+                                  "properties": {
+                                    "principalId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128
+                                    },
+                                    "taskId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128
+                                    },
+                                    "taskVersionId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128
+                                    },
+                                    "taskRunId": {
+                                      "type": "string",
+                                      "minLength": 1,
+                                      "maxLength": 128
+                                    },
+                                    "consentRevision": {
+                                      "type": "integer",
+                                      "minimum": 0,
+                                      "maximum": 9007199254740991,
+                                      "exclusiveMinimum": 0
+                                    }
+                                  },
+                                  "required": [
+                                    "principalId",
+                                    "taskId",
+                                    "taskVersionId",
+                                    "taskRunId",
+                                    "consentRevision"
                                   ],
                                   "additionalProperties": false
                                 },

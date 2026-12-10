@@ -13,6 +13,7 @@ import type { Clock, IdGenerator, ModelGateway, CompositionDefinitions } from "@
 import type { ExecutionGraphAccess, ExecutionToolLedger, ToolGateway } from "@agentcontext/ports/execution";
 import { fenceBackgroundTaskPermission, fenceCurrentPermission, type ScopedRequirement } from "./current-iam";
 import { backgroundLimits, checkBackgroundExecution, type BackgroundConnectorControls } from "./task-background-authority";
+import type { TaskArtifactStorage } from "./task-background-artifacts";
 import { captureActor } from "./permission-pin";
 import { githubExecutionPin,workerGitHub,type DurableGitHubControls } from "./github-tools";
 
@@ -20,6 +21,7 @@ const unavailable = (): never => { throw new PersistenceError("not_found"); };
 export type DurableExecutionDependencies = { clock: Clock; ids: IdGenerator; ceilings: RequestedExecutionLimits; model: ModelGateway;
   jira?: DurableJiraControls; aws?: DurableAwsControls; github?: DurableGitHubControls;
   background?: BackgroundConnectorControls;
+  taskArtifactStorage?: TaskArtifactStorage;
   providerId: string; modelId: string; modelCallCeiling?: { maxTotalTokens: number; maxCostUsdMicros: number };
   barrier?: (point: string) => Promise<void> };
 async function definition(tx: TransactionContext, actor: Attribution, kind: "archetype" | "skill" | "tool", ref: VersionedReference) {
@@ -27,7 +29,7 @@ async function definition(tx: TransactionContext, actor: Attribution, kind: "arc
     "value.id": ref.id,"value.version": ref.version });
   return row?.value ?? unavailable();
 }
-async function composition(tx: TransactionContext, actor: Attribution, agentProfileId: string, versionId?: string) {
+export async function durableComposition(tx: TransactionContext, actor: Attribution, agentProfileId: string, versionId?: string) {
   const state = new IamState(tx,actor.organisationId), workspaceId = actor.workspaceId;
   const profile = await state.one("profile_bindings",{ workspaceId,id: agentProfileId });
   if (!profile || profile.value.status !== "active") return unavailable();
@@ -80,7 +82,7 @@ export function executionAuthority(input: RecoveryDependencies,inspection = fals
       : await fenceCurrentPermission(tx,actor,action,async () => ({ scope,value: null }),deps.clock,requirements);
     if (background && !await taskConsentContinuity(tx,actor,pinned,pin.role,background.consent.authorizationRevision,pin.revision)) return unavailable();
     let validUntil = Math.min(pin.validUntil,background ? background.validUntil : Infinity);
-    const { snapshot,profile } = await composition(tx,actor,record.agentProfileId,record.compositionSnapshot.agentProfileVersionId);
+    const { snapshot,profile } = await durableComposition(tx,actor,record.agentProfileId,record.compositionSnapshot.agentProfileVersionId);
     const protectedAws = !!authorityAws && (!record.trigger || !!background) && isProtectedAwsInvestigation(snapshot);
     if (authorityAws?.checkGraphDisclosure && !protectedAws &&
         (operation === "result" || operation === "trace" || disclosingGraphState)) return unavailable();
@@ -153,7 +155,7 @@ export async function openDurableExecution(runtime: MongoInfrastructure, attribu
         return replay.existing;
       }
     }
-    const { snapshot } = await runtime.transaction("execution-pin-profile",tx => composition(tx,actor,input.agentProfileId));
+    const { snapshot } = await runtime.transaction("execution-pin-profile",tx => durableComposition(tx,actor,input.agentProfileId));
     if ((snapshot.graph.id === "graph-workflow") !== !!input.jiraTask ||
         isProtectedAwsInvestigation(snapshot) !== !!input.investigation ||
         isGitHubRepositoryInvestigation(snapshot) !== !!input.repositoryQuestion) return unavailable();
@@ -193,7 +195,7 @@ export async function openDurableExecution(runtime: MongoInfrastructure, attribu
   async function executeClaim(executionId: string, lease: import("@agentcontext/domain/execution").ExecutionLease,
     execution: ExecutionRecord,signal: AbortSignal,queued: boolean) {
     const graph = new MongoGraphState(store,lease,async () => { await deps.barrier?.("after-checkpoint"); });
-    const context = await store.withExecution(executionId,"work",async ({ tx,row }) => {
+    const { catalog: context,taskVersion } = await store.withExecution(executionId,"work",async ({ tx,row }) => {
       const snapshot = row.value.compositionSnapshot;
       const archetype = ArchetypeDefinitionDto.parse(await definition(tx,actor,"archetype",snapshot.archetype));
       const skills: import("@agentcontext/domain").SkillDefinition[] = [];
@@ -203,7 +205,9 @@ export async function openDurableExecution(runtime: MongoInfrastructure, attribu
       const catalog: CompositionDefinitions = { findArchetype: async ref => same(ref,archetype) ? archetype : null,
         findSkill: async ref => skills.find(s => same(s,ref)) ?? null,findTool: async ref => tools.find(tool => same(ref,tool)) ?? null,
         hasGraph: async ref => same(ref,snapshot.graph),hasSchema: async () => false,findModelCapabilities: async () => null,findPolicyScope: async () => null };
-      return catalog;
+      const authorized = execution.background && await checkBackgroundExecution(tx,actor,execution,deps,false);
+      const taskVersion = authorized ? authorized.row.versions[execution.trigger!.version - 1] : undefined;
+      return { catalog,taskVersion };
     },lease);
     const governed = execution.compositionSnapshot.graph.id === "graph-workflow" && deps.jira ?
       workerJira(store,execution,lease,context,deps.jira) :
@@ -217,7 +221,7 @@ export async function openDurableExecution(runtime: MongoInfrastructure, attribu
             binding.providerResourceId === resource.id && binding.region === resource.region &&
             (!resource.members || (resource.members.length === 1 && resource.members[0]?.id === resource.id &&
               resource.members[0]?.region === resource.region)));
-        }) :
+        },taskVersion) :
       deps.aws && isProtectedAwsInvestigation(execution.compositionSnapshot) ? workerAws(store,execution,lease,context,deps.aws) :
       deps.github && execution.compositionSnapshot.tools.some(binding => binding.tool.id.startsWith("github.repository.")) ?
         workerGitHub(store,execution,lease,context,deps.github) : null;

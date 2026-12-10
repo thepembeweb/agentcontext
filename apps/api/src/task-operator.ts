@@ -5,7 +5,8 @@ import type { DurableExecutionDependencies } from "./durable-execution";
 import { rejectQaMode } from "./qa-environment";
 import { EventBridgeSchedules, S3ArtifactStorage } from "@agentcontext/adapters-aws-runtime";
 import { MongoArtifactUploads, MongoInfrastructure, reconcileTaskSchedules, retireTaskSchedules,
-  settings, verifyFoundation } from "@agentcontext/adapters-mongodb";
+  IamState,PersistenceError, type TransactionContext, settings, verifyFoundation } from "@agentcontext/adapters-mongodb";
+import { fenceWorkspacePermission } from "./current-iam";
 import { ScheduleIntentDto } from "@agentcontext/contracts";
 
 function required(name: string) {
@@ -47,11 +48,19 @@ async function main() {
     }
     const scope = { organisationId: required("M611B_ORGANISATION"),workspaceId: required("M611B_WORKSPACE"),
       ownerId: required("M611B_OWNER"),generation: Number(required("M611B_GENERATION")) };
+    const actor = { organisationId: scope.organisationId,workspaceId: scope.workspaceId,principalId: scope.ownerId,
+      sessionId: required("M611B_OPERATOR_SESSION_ID") };
+    async function authorize(tx: TransactionContext) {
+      const mode = await new IamState(tx,actor.organisationId).one("workspace_modes",{ workspaceId: actor.workspaceId,status: "active" });
+      if (mode?.generation !== scope.generation) throw new PersistenceError("not_found");
+      const { pin } = await fenceWorkspacePermission(tx,actor,"permission:manage",clock);
+      return () => clock.now().getTime() < pin.validUntil;
+    }
     if (command === "preview-schedule-retention" || command === "retire-schedules") {
       const status = process.argv[3];
       if (status !== "cancelled" && status !== "completed") throw Error("Expected terminal task state");
       console.log(JSON.stringify(await retireTaskSchedules(runtime,scope,clock,{ status,after: process.argv[4],limit: 16,
-        dryRun: command === "preview-schedule-retention",retentionMs: Number(required("M611B_SCHEDULE_RETENTION_MS")) })));
+        dryRun: command === "preview-schedule-retention",authorize,retentionMs: Number(required("M611B_SCHEDULE_RETENTION_MS")) })));
       return;
     }
     if (command !== "preview-uploads" && command !== "clean-uploads") throw Error("Unknown task runtime operation");
@@ -59,7 +68,7 @@ async function main() {
     const storage = await S3ArtifactStorage.open({ region,deployment,bucket: required("M611B_BUCKET"),accountId: required("M611B_ACCOUNT_ID"),scope });
     try {
       const journal = new MongoArtifactUploads(runtime,scope,storage,clock,Number(required("M611B_UPLOAD_GRACE_MS")));
-      console.log(JSON.stringify(await journal.cleanup(16,command === "preview-uploads")));
+      console.log(JSON.stringify(await journal.cleanup(16,command === "preview-uploads",authorize)));
     } finally { storage.close(); }
   } finally { await runtime.close(); }
 }
