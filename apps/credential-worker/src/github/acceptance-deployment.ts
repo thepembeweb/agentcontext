@@ -50,6 +50,7 @@ const observedWorkload = z.object({
 }).strict();
 export const githubObservedHost = z.object({
   mode: z.enum(["isolated-fixture","linux-filtered"]),
+  candidate: sha,
   ordinary: observedWorkload,protectedWorker: observedWorkload,edge: observedWorkload,
   networkPolicyDigest: digest
 }).strict();
@@ -59,7 +60,7 @@ export function verifyGitHubObservedHost(raw: unknown,manifest: GitHubDeployment
   mode: GitHubObservedHost["mode"]) {
   const observed = githubObservedHost.parse(raw);
   const workloads = ["ordinary","protectedWorker","edge"] as const;
-  if (observed.mode !== mode || observed.networkPolicyDigest !== manifest.networkPolicyDigest ||
+  if (observed.mode !== mode || observed.candidate !== manifest.candidate || observed.networkPolicyDigest !== manifest.networkPolicyDigest ||
       new Set(workloads.map(workload => observed[workload].container)).size !== workloads.length ||
       workloads.some(workload => observed[workload].image !== manifest[workload].image ||
         observed[workload].uid !== manifest[workload].uid || observed[workload].mounts !== manifest[workload].mounts)) {

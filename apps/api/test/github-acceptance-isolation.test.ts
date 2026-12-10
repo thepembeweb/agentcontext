@@ -37,9 +37,10 @@ it("reports only observed bootstrap denials and rejects an unavailable listener"
 });
 
 it("requires the host firewall to enforce exact protected forwarding and host-access rules",() => {
-  const rules = githubFirewallRules(["br-authority","br-ordinary","br-protected","br-egress"],"br-egress",["192.0.2.40","192.0.2.60"]);
+  const rules = githubFirewallRules(["br-authority","br-ordinary","br-protected","br-egress","br-ingress"],
+    "br-egress","br-ingress",["192.0.2.40","192.0.2.60"]);
   const chains: Record<string,string[]> = {
-    FORWARD:[rules.forward], "DOCKER-USER":[rules.docker], INPUT:rules.host,
+    FORWARD:[rules.forward], "DOCKER-USER":rules.docker, INPUT:rules.host,
     M69E_GITHUB_EGRESS:rules.egress
   };
   const observed = (_program:string,...args:string[]) => chains[args.at(-1)!]!.join("\n");
@@ -51,6 +52,9 @@ it("requires the host firewall to enforce exact protected forwarding and host-ac
     chains[name] = initial;
   }
   chains.M69E_GITHUB_EGRESS = rules.egress.slice(0,-1);
+  expect(()=>verifyGitHubFirewall(rules,observed)).toThrow();
+  chains.M69E_GITHUB_EGRESS = rules.egress;
+  chains["DOCKER-USER"] = rules.docker.filter(rule=>!rule.includes("br-ordinary"));
   expect(()=>verifyGitHubFirewall(rules,observed)).toThrow();
 });
 

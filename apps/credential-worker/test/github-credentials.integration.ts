@@ -468,7 +468,10 @@ it.each([false,true])("GitHub R01 fences historical results, traces, and replay 
     const invocations = f.db.collection("exec_invocations");
     const invocationFilter = { executionId,"value.invocationId": two.receipt.invocationId };
     await invocations.updateOne(invocationFilter,{ $set: { "value.status": "failed" } });
+    await expect(protectedHost.content(executionId,"result")).resolves.toEqual(result);
+    await evidence.updateOne({ executionId,attemptId: two.receipt.attemptId },{ $unset: { githubSeal: "" } });
     await expect(protectedHost.content(executionId,"result")).rejects.toMatchObject({ code: "not_found" });
+    await evidence.updateOne({ executionId,attemptId: two.receipt.attemptId },{ $set: { githubSeal: evidenceTwo.githubSeal } });
     await invocations.updateOne(invocationFilter,{ $set: { "value.status": "succeeded" } });
 
     const records = f.db.collection("exec_records");

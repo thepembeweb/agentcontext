@@ -4,6 +4,7 @@ import { readFile } from "node:fs/promises";
 import { IamState,MongoInfrastructure,applyMigrations } from "@agentcontext/adapters-mongodb";
 import { configureVault,loadKeyring,mongoAdministration } from "@agentcontext/adapters-mongodb/secrets";
 import { githubAcceptanceRoles } from "../../../packages/adapters-mongodb/src/github-acceptance-roles";
+import { githubAcceptanceFenceRecords,githubIamFenceCollection } from "../../../packages/adapters-mongodb/src/github-iam-fence";
 import { offlineGitHubPlan } from "../../credential-worker/src/github/acceptance-plan";
 import { GitHubWorkloadDenied } from "@agentcontext/credential-worker/github-workload-channel";
 import { startGitHubAcceptanceOrdinary } from "../src/github-acceptance-ordinary";
@@ -34,6 +35,9 @@ async function seed() {
     const now = clock.now().toISOString(), passwordHash = await new ScryptPasswordHasher().hash(input.password);
     await runtime.transaction("fixture-initial-authority",async tx => {
       const state = new IamState(tx,organisationId), base = { organisationId,schemaVersion:1 as const };
+      for (const record of githubAcceptanceFenceRecords(organisationId,[agentWorkspaceId,knowledgeWorkspaceId])) {
+        await tx.collection<typeof record>(githubIamFenceCollection).insertOne(record);
+      }
       await state.insert("iam_organisations",{ schemaVersion:1,id:organisationId,name:"Fixture",slug:"fixture",status:"active",
         createdAt:now,updatedAt:now,connectorPolicy:{ allowIndependentConnectors:true },
         publicationPolicy:{ requireIndependentReview:false },revision:1,fence:1,singleton:"organisation" });

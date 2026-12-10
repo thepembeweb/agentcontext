@@ -6,6 +6,7 @@ import { decode, fingerprint, type CollectionName, type Row } from "./schema";
 import { classify, fail } from "./errors";
 import type { TransactionContext } from "./transaction";
 import type { MongoInfrastructure } from "./connection";
+import { fenceGitHubOrganisation, githubAcceptanceDatabase } from "./github-iam-fence";
 
 export type ChangeScope = { principalId?: string; sessionId?: string; resourceType?: string; resourceId?: string;
   subjectRole?: string; actions?: readonly string[]; previousRole?: WorkspaceRole; nextRole?: WorkspaceRole;
@@ -62,6 +63,14 @@ export class IamState {
     return this.read(async () => (await this.orgRow())?.revision ?? fail("not_found"));
   }
   async fence(expected: number, advance = false) {
+    if (githubAcceptanceDatabase.test(this.tx.databaseName)) {
+      // Acquire a real write fence, then compare the protected revision in the same snapshot.
+      await fenceGitHubOrganisation(this.tx,this.organisationId);
+      if (!advance) {
+        if ((await this.orgRow())?.revision !== expected) fail("conflict");
+        return;
+      }
+    }
     const result = await this.tx.collection("iam_organisations").updateOne({ id: this.organisationId, singleton: "organisation",
       schemaVersion: 1, revision: expected, fence: { $lt: Number.MAX_SAFE_INTEGER } },
     { $inc: { fence: 1, ...(advance && { revision: 1 }) } });

@@ -1,7 +1,7 @@
 import { evaluateScopedPermission } from "@agentcontext/application";
 import type { Permission } from "@agentcontext/domain";
 import type { Clock } from "@agentcontext/ports";
-import { IamState,IamPlatform,PersistenceError,type Attribution,type MongoInfrastructure,type TransactionContext } from "@agentcontext/adapters-mongodb";
+import { IamState,IamPlatform,lockWorkspaceMode,PersistenceError,type Attribution,type MongoInfrastructure,type TransactionContext } from "@agentcontext/adapters-mongodb";
 import { captureAction, captureActor, captureHistoryPin, captureScope, type PermissionPin } from "./permission-pin";
 export type { PermissionPin } from "./permission-pin";
 
@@ -30,8 +30,8 @@ async function fencePermission<T,S extends PermissionPin["scope"] | undefined>(t
   const revision = await state.revision();
   await state.fence(revision);
   // workspace_modes is also written by M6.1 connector migrations.
-  const fence = await tx.collection("workspace_modes").updateOne({ organisationId,workspaceId: workspace.id,fence: { $lt: Number.MAX_SAFE_INTEGER } },{ $inc: { fence: 1 } });
-  if (!fence.modifiedCount || clock.now().getTime() >= validUntil) throw new PersistenceError("not_found");
+  const fence = await lockWorkspaceMode(tx,{ organisationId,workspaceId: workspace.id });
+  if (!fence || clock.now().getTime() >= validUntil) throw new PersistenceError("not_found");
   return { value,pin: Object.freeze({ actor,revision,role: membership?.role ?? null,action,scope,validUntil }) };
 }
 
