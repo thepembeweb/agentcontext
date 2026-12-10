@@ -99,7 +99,11 @@ it("upgrades a populated database created by the accepted 010 operator after int
     await verifyFoundation(f.db);
     await validateRecords(f.db);
     expect(await migrationStatus(f.db)).toEqual(after);
-    expect(await snapshot()).toEqual(data);
+    const upgraded = await snapshot();
+    expect(upgraded.find(c => c.name === "task_deliveries")?.indexes.find(i => i.name === "due_task_delivery"))
+      .toMatchObject({ name: "due_task_delivery",key: { dueAt: 1,id: 1 } });
+    expect(upgraded.map(c => c.name === "task_deliveries" ?
+      { ...c,indexes: c.indexes.filter(i => i.name !== "due_task_delivery") } : c)).toEqual(data);
     const coverage = f.db.collection("github_verified_coverage");
     await coverage.dropIndex("github_coverage_revision");
     await expect(verifyIndexes(f.db)).rejects.toMatchObject({ code: "incompatible_index" });
