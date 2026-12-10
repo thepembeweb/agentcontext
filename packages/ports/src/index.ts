@@ -13,6 +13,7 @@ export type * from "./agent-evaluation";
 export type * from "./tool-policy";
 export type * from "./agent-composition";
 export type * from "./model-gateway";
+export type * from "./confluence-publication-review";
 
 export interface AgentReader {
   listByWorkspace(workspaceId: string): Promise<readonly Agent[]>;
@@ -64,6 +65,7 @@ export interface EvaluationTransactions {
 }
 
 export interface PublicationCommit extends PublicationTransition {
+  reviewAuthorizationId?: string;
   proof: AuthorisationWriteProof;
 }
 

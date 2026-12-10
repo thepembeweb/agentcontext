@@ -1,4 +1,8 @@
 # Knowledge workspace and RAG specification
+## Protected Confluence review
+
+A current independent content entitlement can support an exact, named publication-review authorization. The projection, publication, indexing and consumption each use their own authorization checks. Live protected disclosure and retained distribution remain gated on verified upstream freshness. [ADR 009](../docs/adr/009-governed-knowledge-publication-review-authority.md)
+
 ## Data model
 Workspace, collection, document, revision, quick note, source, connector, ingestion job, claim, evidence, refinement session, publication, chunk, retrieval result and evaluation run. Knowledge resources are workspace-scoped; connectors may be organisation-owned or workspace-owned. Collections are user-authored/imported full Markdown documents; Quick Notes lightweight tagged entries. Sources: collections, notes, Confluence, Jira, Git repos. Connectors separate credentials/configuration from source selection; one connector can support multiple sources. Managed and Independent modes with provider-permitted authentication and server-side secret custody. Atlassian Cloud uses app OAuth for Independent connections, subject to the [M6.10 authentication decision](../docs/adr/007-atlassian-cloud-authentication.md).
 ## Lifecycle

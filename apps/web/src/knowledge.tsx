@@ -252,6 +252,8 @@ function KnowledgeContents({ client, workspace, userId, onAccessLoss, initial }:
       document={selectedDocument} initialRevision={initial?.documentId === selectedDocument.id ? initial.revisionId : undefined} canUpdate={canUpdateDocument && selected?.status === "active"} canDelete={canDeleteDocument && selected?.status === "active"}
       knownUpdate={knownDocumentUpdate && selected?.status === "active"} knownDelete={knownDocumentDelete && selected?.status === "active"}
       requirePermission={permissions.require} onAccessLoss={onAccessLoss} />}
+    {!reviews.error && reviews.data?.filter(review => review.protectedReview?.canReview).map(review =>
+      <AssignedPublicationReview key={`${id}-${review.id}-${review.version}`} client={client} workspaceId={id} review={review} />)}
     {selectedDocument && <PublicationPanel key={`${id}-${selectedDocument.id}-publication`} client={client} workspaceId={id}
       document={selectedDocument} reviews={reviews.data?.filter((review) => review.documentId === selectedDocument.id) ?? []}
       canUpdate={canUpdateDocument} canPublish={permissions.allowed("documentPublish")}
@@ -328,6 +330,47 @@ function useKnowledgePermissions(client: AgentContextApiClient, workspaceId: str
   };
 }
 
+type Review = Awaited<ReturnType<AgentContextApiClient["listPublicationReviews"]>>[number];
+
+function AssignedPublicationReview({ client, workspaceId, review }: { client: AgentContextApiClient; workspaceId: string; review: Review }) {
+  const queryClient = useQueryClient();
+  const [open, setOpen] = useState(false);
+  const [message, setMessage] = useState("");
+  const projection = useCurrentRead(["knowledge", workspaceId, "publication-review", review.id, String(review.version)],
+    open, signal => client.getProtectedPublicationProjection(workspaceId, review.id, signal));
+  const version = projection.data?.review.version;
+  const decision = useMutation({
+    mutationFn: async (approve: boolean) => {
+      const current = projection.readLatest();
+      if (!current || current.review.version !== review.version || current.review.status !== "awaiting-review") {
+        throw new Error("Review access changed. Reopen the revision.");
+      }
+      if (approve) return client.approvePublicationReview(workspaceId, review.id, current.review.version);
+      return client.requestPublicationChanges(workspaceId, review.id, current.review.version, message);
+    },
+    onSettled: async () => {
+      setOpen(false);
+      setMessage("");
+      await queryClient.invalidateQueries({ queryKey: ["knowledge", workspaceId, "publication-reviews"] });
+    }
+  });
+  return <section className="card">
+    <h3>Assigned publication review</h3>
+    <p>Revision {review.revisionId} · {review.status} · expires {review.protectedReview?.expiresAt}</p>
+    <button type="button" onClick={() => setOpen(!open)}>{open ? "Close revision" : "Open assigned revision"}</button>
+    {open && (version === review.version && projection.data
+      ? <><MarkdownPreview markdown={projection.data.markdown} />
+        {review.status === "awaiting-review" && <>
+          <button type="button" disabled={decision.isPending} onClick={() => decision.mutate(true)}>Approve revision</button>
+          <label>Requested changes<input maxLength={1000} value={message} onChange={event => setMessage(event.target.value)} /></label>
+          <button type="button" disabled={decision.isPending || !message.trim()} onClick={() => decision.mutate(false)}>Request changes</button>
+        </>}
+      </>
+      : <p role="status">{projection.isFetching ? "Checking review access…" : "Review access unavailable."}</p>)}
+    <ErrorMessage error={decision.error} />
+  </section>;
+}
+
 function PublicationPanel({ client, workspaceId, document, reviews, canUpdate, canPublish, requirePermission, onAccessLoss }: {
   client: AgentContextApiClient; workspaceId: string; document: Document;
   reviews: Awaited<ReturnType<AgentContextApiClient["listPublicationReviews"]>>;
@@ -335,15 +378,20 @@ function PublicationPanel({ client, workspaceId, document, reviews, canUpdate, c
 }) {
   const queryClient = useQueryClient();
   const [message, setMessage] = useState("");
+  const [reviewerId, setReviewerId] = useState("");
+  const [expiry, setExpiry] = useState("");
   const history = useQuery({ queryKey: ["knowledge", workspaceId, "publications", document.id],
     queryFn: () => client.listDocumentPublications(workspaceId, document.id) });
   const refresh = () => queryClient.invalidateQueries({ queryKey: ["knowledge", workspaceId] });
   const operation = useMutation({
-    mutationFn: async (action: { type: "submit" } | { type: "approve" | "publish" | "changes"; id: string; version: number } |
+    mutationFn: async (action: { type: "submit" } | { type: "approve" | "publish" | "changes" | "authorize" | "revoke"; id: string; version: number } |
       { type: "retry"; id: string } |
       { type: "archive"; id: string }) => {
       await requirePermission(action.type === "submit" ? "documentUpdate" : "documentPublish");
       if (action.type === "submit") return client.submitPublicationReview(workspaceId, document.id, document.currentDraftRevisionId ?? "");
+      if (action.type === "authorize") return client.authorizePublicationReviewer(workspaceId, action.id, action.version,
+        reviewerId.trim(), new Date(expiry).toISOString());
+      if (action.type === "revoke") return client.revokePublicationReviewer(workspaceId, action.id, action.version);
       if (action.type === "approve") return client.approvePublicationReview(workspaceId, action.id, action.version);
       if (action.type === "publish") return client.publishReview(workspaceId, action.id, action.version);
       if (action.type === "changes") return client.requestPublicationChanges(workspaceId, action.id, action.version, message);
@@ -362,10 +410,26 @@ function PublicationPanel({ client, workspaceId, document, reviews, canUpdate, c
       <button type="button" disabled={!canUpdate || operation.isPending} onClick={() => operation.mutate({ type: "submit" })}>Submit current revision for review</button>}
     {reviews.map((review) => <div key={review.id}>
       <p>Revision {review.revisionId} · {review.status} · author {review.authorId}</p>
+      {review.protectedReview && <>
+        <p>Review access {review.protectedReview.status}
+          {review.protectedReview.reviewerId && ` · ${review.protectedReview.reviewerId}`}
+          {review.protectedReview.expiresAt && ` · expires ${review.protectedReview.expiresAt}`}</p>
+        {review.protectedReview.canManage && review.status === "awaiting-review" &&
+          ["pending", "expired", "revoked"].includes(review.protectedReview.status) &&
+          <form onSubmit={event => { event.preventDefault(); operation.mutate({ type: "authorize", id: review.id, version: review.version }); }}>
+            <label>Reviewer ID<input required maxLength={128} value={reviewerId} onChange={event => setReviewerId(event.target.value)} /></label>
+            <label>Review expiry<input required type="datetime-local" value={expiry} onChange={event => setExpiry(event.target.value)} /></label>
+            <button type="submit" disabled={!canPublish || operation.isPending || !reviewerId.trim() || !expiry}>Authorize reviewer</button>
+          </form>}
+        {review.protectedReview.canManage && review.protectedReview.reviewerId && review.protectedReview.status !== "revoked" &&
+          ["awaiting-review", "approved"].includes(review.status) &&
+          <button type="button" disabled={!canPublish || operation.isPending} onClick={() =>
+            operation.mutate({ type: "revoke", id: review.id, version: review.version })}>Revoke review access</button>}
+      </>}
       {review.changeRequest && <p>Changes requested by {review.changeRequest.requestedBy}: {review.changeRequest.message}</p>}
       {review.approvals.map((approval) => <p key={approval.id}>Approval by {approval.reviewerId} · {approval.policy}
         {approval.invalidatedAt ? " · invalidated" : ""}</p>)}
-      {review.status === "awaiting-review" && <>
+      {review.status === "awaiting-review" && !review.protectedReview && <>
         <button type="button" disabled={!canPublish || operation.isPending} onClick={() =>
           operation.mutate({ type: "approve", id: review.id, version: review.version })}>Approve revision</button>
         <label>Requested changes<input maxLength={1000} value={message} onChange={(event) => setMessage(event.target.value)} /></label>

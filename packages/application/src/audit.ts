@@ -14,7 +14,7 @@ export type AuditAction =
   | "connector-migration:assess" | "connector-migration:commit" | "connector-migration:cancel" | "connector-migration:reject"
   | "organisation:publication-policy:update" | "workspace:publication-policy:update"
   | "publication:submit" | "publication:changes-requested" | "publication:approve" | "publication:approval:invalidate"
-  | "publication:publish" | "publication:archive"
+  | "publication:publish" | "publication:archive" | "publication:review-authorize" | "publication:review-revoke"
   | "membership:add" | "membership:update" | "membership:remove"
   | "agent:version" | "agent:lifecycle" | "agent:personal-skill" | "skill:version"
   | "resource-grant:add" | "resource-grant:remove" | "permission:deny" | "agent:create"

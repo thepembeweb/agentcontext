@@ -71,6 +71,7 @@ export class KnowledgeRequest {
   readonly actor: Readonly<Attribution>;
   readonly scope: Scope;
   private dependency: number;
+  private readonly disclosureChecks = new Set<(rows: KnowledgeRows) => Promise<void>>();
   private command?: { id: string; operation: string; digest: string };
   async bindCommand(key: string,operation: string,digest: string) {
     const id = fingerprint([this.actor.principalId,this.actor.sessionId,key]);
@@ -121,8 +122,11 @@ export class KnowledgeRequest {
       return result;
     },"snapshot",budget);
   }
+  requireAtDisclosure(check: (rows: KnowledgeRows) => Promise<void>) { this.disclosureChecks.add(check); }
   async disclose() {
-    await this.runtime.transaction("knowledge-disclosure",tx => this.fence(tx,false));
+    await this.retrievalTransaction("knowledge-disclosure",async rows => {
+      for (const check of this.disclosureChecks) await check(rows);
+    });
     this.live();
   }
   async commit<T>(action: string, input: T, events: readonly AuditEvent[], proof: AuthorisationWriteProof,

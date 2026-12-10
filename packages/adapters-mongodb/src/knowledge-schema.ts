@@ -43,7 +43,12 @@ export const knowledgeSchemas = {
   knowledge_evidence: part.extend({ value: EvidenceDto }),
   knowledge_assessments: part.extend({ value: RefineryRecordDto.shape.assessments.element }),
   knowledge_evidence_links: part.extend({ value: RefineryRecordDto.shape.questionEvidence.element }),
-  knowledge_reviews: row(PublicationReviewDto.omit({ approvals: true })),
+  knowledge_reviews: row(PublicationReviewDto.omit({ approvals: true })).extend({
+    authorization: z.object({ id, reviewerId: id, issuerId: id, purpose: z.literal("publication-review"),
+      binding: z.string().regex(/^[a-f0-9]{64}$/u), entitlementId: id, entitlementVersion: positive,
+      issuedAt: z.string().datetime(), expiresAt: z.string().datetime(), revokedAt: z.string().datetime().nullable()
+    }).strict().optional()
+  }),
   knowledge_approvals: row(approval).extend({ reviewId: id, ordinal, auditId: id, authorityRevision: positive,
     dependencyRevision: positive, validUntil: z.number().int().safe().nullable(), invalidatedAt: z.string().datetime().nullable(),
     scope: KnowledgeDocumentDto.pick({ collectionId: true,sourceNote: true,refinerySource: true }) }),

@@ -325,6 +325,7 @@ export interface Publication {
 }
 
 export interface PublicationApproval {
+  reviewAuthorizationId?: string | undefined;
   id: string;
   reviewerId: string;
   authorId: string;

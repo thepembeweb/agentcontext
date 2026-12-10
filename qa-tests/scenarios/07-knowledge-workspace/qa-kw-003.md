@@ -50,7 +50,7 @@ If a linked case depends on this data, complete it in the current generation fir
 
 ## Known limitations
 
-This case uses synthetic data in the selected fixture. The separate protected fixture checks exact saved-source acquisition, signed provenance, bounded continuation and preservation of prior inventory on incomplete sync. The protected publication proposal exercises the Independent reviewer boundary. [M6.10e](../../../docs/milestone-6/m6.10e-authorized-confluence-reads.md)
+This case uses synthetic data in the selected fixture. The separate protected fixture checks exact saved-source acquisition, signed provenance, bounded continuation and preservation of prior inventory on incomplete sync. The protected deterministic fixture exercises the original Independent reviewer denial, exact review entitlement, expiry, revocation, canonical publication and independent citation authorization. [M6.10e](../../../docs/milestone-6/m6.10e-authorized-confluence-reads.md)
 
 ## Execution status
 

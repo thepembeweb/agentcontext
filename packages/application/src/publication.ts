@@ -1,27 +1,99 @@
 import type { KnowledgeDocument, Permission, Publication, PublicationApproval, PublicationReview } from "@agentcontext/domain";
 import type {
-  AccountRepository, AuthorisationService, AuthorisationWriteProof, Clock, IdGenerator, MembershipRepository,
+  AccountRepository, AuthorisationService, AuthorisationWriteProof, Clock, ConfluencePublicationReviews,
+  ConfluenceReviewAuthorization, IdGenerator, MembershipRepository,
   OrganisationRepository, PublicationDirectory, PublicationTransactions, ResourceScope, WorkspaceDirectory
 } from "@agentcontext/ports";
-import { AuthorisationStateChangedError } from "./authorisation";
+import { AuthorisationDeniedError, AuthorisationStateChangedError } from "./authorisation";
 import type { AuditAction, AuditService } from "./audit";
 import type { KnowledgeService } from "./knowledge";
+import { ProtectedPublicationReviewService } from "./confluence-publication-review";
 import { PlatformConflictError, PlatformInvalidInputError, PlatformNotFoundError, type RequestActor } from "./workspaces";
 
 export class PublicationService {
+  private readonly protectedReviews: ProtectedPublicationReviewService | undefined;
+
   constructor(private readonly deps: {
     reader: PublicationDirectory; transactions: PublicationTransactions; knowledge: KnowledgeService;
     authorisation: AuthorisationService; workspaces: WorkspaceDirectory; organisations: OrganisationRepository;
     memberships: MembershipRepository; accounts: AccountRepository; clock: Clock; ids: IdGenerator; audit: AuditService;
-  }) {}
+    protectedReviews?: ConfluencePublicationReviews;
+  }) {
+    if (deps.protectedReviews) this.protectedReviews = new ProtectedPublicationReviewService(deps.protectedReviews,
+      deps.authorisation, deps.knowledge, deps.clock, deps.ids, deps.audit,
+      (actor, document) => this.reviewerAccess(actor, document), (...proofs) => this.combine(...proofs));
+  }
 
-  async list(actor: RequestActor, workspaceId: string): Promise<readonly PublicationReview[]> {
-    const first = await this.deps.knowledge.listDocuments(actor, workspaceId);
+  async list(actor: RequestActor, workspaceId: string) {
+    const protectedReviews = this.protectedReviews;
+    const ordinaryDocuments = async () => {
+      try {
+        return new Set((await this.deps.knowledge.listDocuments(actor, workspaceId)).map(document => document.id));
+      } catch (error) {
+        if (!protectedReviews || !(error instanceof PlatformNotFoundError)) throw error;
+        // A protected connector may withhold inventory from the reviewer. Fall back to scoped
+        // ordinary checks per proposal while resolving their separate review authorization.
+        return null;
+      }
+    };
+    const first = await ordinaryDocuments();
     const reviews = await this.deps.reader.listReviews(workspaceId);
-    const second = await this.deps.knowledge.listDocuments(actor, workspaceId);
-    const visible = new Set(second.map((document) => document.id));
-    const initial = new Set(first.map((document) => document.id));
-    return reviews.filter((review) => initial.has(review.documentId) && visible.has(review.documentId));
+    const second = await ordinaryDocuments();
+    const result = [];
+    for (const review of reviews) {
+      const ordinary = first && second ? first.has(review.documentId) && second.has(review.documentId) :
+        await this.ordinaryReviewVisibility(actor, review);
+      const context = await protectedReviews?.store.inspect(workspaceId, review);
+      if (!context || !protectedReviews) {
+        if (ordinary) result.push(review);
+        continue;
+      }
+      const assigned = context.authorization?.reviewerId === actor.principalId;
+      const eligible = context.authorization && (assigned || ordinary)
+        ? await protectedReviews.eligible({ ...actor, principalId: context.authorization.reviewerId }, review, context) : null;
+      const canManage = ordinary && !!await protectedReviews.issuer(actor, context.document);
+      if (!(assigned && eligible) && !canManage && !(ordinary && review.authorId === actor.principalId)) continue;
+      if (eligible) await protectedReviews.confirm(review, eligible);
+      result.push({ ...review, protectedReview: {
+        reviewerId: context.authorization?.reviewerId ?? null, expiresAt: context.authorization?.expiresAt ?? null,
+        status: protectedReviews.status(context, !!eligible), canManage,
+        canReview: assigned && !!eligible
+      } });
+    }
+    return result;
+  }
+
+  private async ordinaryReviewVisibility(actor: RequestActor, review: PublicationReview) {
+    try {
+      await this.deps.knowledge.getDocument(actor, review.workspaceId, review.documentId);
+      return true;
+    } catch (error) {
+      if (error instanceof PlatformNotFoundError || error instanceof AuthorisationDeniedError) return false;
+      throw error;
+    }
+  }
+
+  async projection(actor: RequestActor, workspaceId: string, reviewId: string) {
+    const review = await this.deps.reader.findReview(workspaceId, reviewId);
+    const protectedReviews = this.protectedReviews;
+    if (!review || !protectedReviews) throw new PlatformNotFoundError("Review not found");
+    const context = await protectedReviews.store.inspect(workspaceId, review);
+    const access = context && await protectedReviews.eligible(actor, review, context);
+    if (!context?.material || !access) throw new PlatformNotFoundError("Review not found");
+    await protectedReviews.confirm(review, access);
+    return { review, markdown: context.material.revision.markdown,
+      expiresAt: new Date(access.proof.validUntil ?? Date.parse(access.authorization.expiresAt)).toISOString() };
+  }
+
+  async authorizeReviewer(actor: RequestActor, workspaceId: string, reviewId: string,
+    input: { expectedVersion: number; reviewerId: string; expiresAt: string }): Promise<PublicationReview> {
+    const { service, review, context, proof } = await this.manageProtectedReview(actor, workspaceId, reviewId, input.expectedVersion);
+    return service.authorize(actor, review, context, proof, input);
+  }
+
+  async revokeReviewer(actor: RequestActor, workspaceId: string, reviewId: string, version: number): Promise<PublicationReview> {
+    const { service, review, context, proof } = await this.manageProtectedReview(actor, workspaceId, reviewId, version);
+    return service.revoke(actor, review, context, proof);
   }
 
   async history(actor: RequestActor, workspaceId: string, documentId: string): Promise<readonly Publication[]> {
@@ -53,20 +125,19 @@ export class PublicationService {
   async requestChanges(actor: RequestActor, workspaceId: string, reviewId: string,
     input: { expectedVersion: number; message: string }): Promise<PublicationReview> {
     if (!input.message.trim() || input.message.length > 1000) throw new PlatformInvalidInputError("A change request is required");
-    const { review, document } = await this.load(actor, workspaceId, reviewId, input.expectedVersion);
-    const proof = await this.access(actor, document, "knowledge:publish");
+    const { review, document, proof, authorization } = await this.decisionAccess(actor, workspaceId, reviewId, input.expectedVersion);
     if (review.status !== "awaiting-review") throw new PlatformConflictError("Review is not awaiting a decision");
     const now = this.deps.clock.now().toISOString();
     const updated: PublicationReview = { ...review, version: review.version + 1, status: "changes-requested",
       changeRequest: { requestedBy: actor.principalId, requestedAt: now, message: input.message.trim() } };
     await this.commit(actor, document, review, updated, { ...document, status: "draft", updatedAt: now },
-      "publication:changes-requested", proof);
+      "publication:changes-requested", proof, undefined, null, authorization?.id);
+    if (authorization) await this.protectedReviews!.confirm(updated, { authorization, proof });
     return updated;
   }
 
   async approve(actor: RequestActor, workspaceId: string, reviewId: string, expectedVersion: number): Promise<PublicationReview> {
-    const { review, document } = await this.load(actor, workspaceId, reviewId, expectedVersion);
-    const proof = await this.access(actor, document, "knowledge:publish");
+    const { review, document, proof, authorization } = await this.decisionAccess(actor, workspaceId, reviewId, expectedVersion);
     if (review.status !== "awaiting-review" || review.approvals.length >= 1000) throw new PlatformConflictError("Review is not awaiting a decision");
     const policy = await this.effectivePolicy(document);
     const selfApproval = review.authorId === actor.principalId;
@@ -78,9 +149,12 @@ export class PublicationService {
     }
     const now = this.deps.clock.now().toISOString();
     const approval: PublicationApproval = { id: this.deps.ids.next("approval"), reviewerId: actor.principalId,
-      authorId: review.authorId, revisionId: review.revisionId, policy, selfApproval, approvedAt: now, invalidatedAt: null };
+      authorId: review.authorId, revisionId: review.revisionId, policy, selfApproval, approvedAt: now, invalidatedAt: null,
+      ...(authorization && { reviewAuthorizationId: authorization.id }) };
     const updated: PublicationReview = { ...review, status: "approved", approvals: [...review.approvals, approval], version: review.version + 1 };
-    await this.commit(actor, document, review, updated, { ...document, updatedAt: now }, "publication:approve", proof, approval);
+    await this.commit(actor, document, review, updated, { ...document, updatedAt: now }, "publication:approve", proof,
+      approval, null, authorization?.id);
+    if (authorization) await this.protectedReviews!.confirm(updated, { authorization, proof });
     return updated;
   }
 
@@ -98,7 +172,12 @@ export class PublicationService {
         reviewerEligible = false;
       }
     }
-    if (reviewerEligible) {
+    const protectedContext = await this.protectedReviews?.store.inspect(workspaceId, review);
+    if (protectedContext) {
+      const access = await this.protectedReviews!.eligible({ ...actor, principalId: approval.reviewerId }, review, protectedContext);
+      reviewerEligible = !!access && approval.reviewAuthorizationId === access.authorization.id;
+      if (reviewerEligible && access) proof = this.combine(publisherProof, access.proof);
+    } else if (reviewerEligible) {
       const reviewer = { ...actor, principalId: approval.reviewerId };
       const [account, membership] = await Promise.all([
         this.deps.accounts.findById(approval.reviewerId),
@@ -160,7 +239,7 @@ export class PublicationService {
     const publishedDocument = { ...document, status: "published" as const,
       publishedRevisionId: review.revisionId, updatedAt: now };
     await this.commit(actor, document, review, updated, publishedDocument,
-      "publication:publish", proof, approval, publication);
+      "publication:publish", proof, approval, publication, approval.reviewAuthorizationId);
     const indexingProof = await this.indexingAccess(actor,publishedDocument);
     const indexed = await this.deps.transactions.indexPublication(publication, publishedDocument, indexingProof, this.deps.clock);
     if (indexed !== "updated") throw new PlatformConflictError("Publication indexing was interrupted; retry indexing");
@@ -169,7 +248,7 @@ export class PublicationService {
 
   async retryIndexing(actor: RequestActor, workspaceId: string, documentId: string, publicationId: string): Promise<Publication> {
     const document = await this.deps.knowledge.getDocument(actor, workspaceId, documentId);
-    const proof = await this.access(actor, document, "knowledge:publish");
+    const proof = await this.indexingAccess(actor, document);
     const publication = (await this.deps.reader.listPublications(workspaceId, documentId))
       .find((item) => item.id === publicationId);
     if (!publication) throw new PlatformNotFoundError("Publication not found");
@@ -200,6 +279,36 @@ export class PublicationService {
     if (result !== "updated") throw new PlatformConflictError("Publication or access changed");
   }
 
+  private async manageProtectedReview(actor: RequestActor, workspaceId: string, reviewId: string, version: number) {
+    const { review, document } = await this.load(actor, workspaceId, reviewId, version);
+    const service = this.protectedReviews;
+    const context = await service?.store.inspect(workspaceId, review);
+    const proof = context && await service?.issuer(actor, document);
+    if (!context || !proof || !service) throw new PlatformNotFoundError("Review not found");
+    return { review, context, proof, service };
+  }
+
+  private async decisionAccess(actor: RequestActor, workspaceId: string, reviewId: string, version: number): Promise<{
+    review: PublicationReview; document: KnowledgeDocument; proof: AuthorisationWriteProof; authorization: ConfluenceReviewAuthorization | null;
+  }> {
+    const review = await this.deps.reader.findReview(workspaceId, reviewId);
+    if (!review) throw new PlatformNotFoundError("Review not found");
+    const context = await this.protectedReviews?.store.inspect(workspaceId, review);
+    if (!context) {
+      const { review, document } = await this.load(actor, workspaceId, reviewId, version);
+      return { review, document, proof: await this.access(actor, document, "knowledge:publish"), authorization: null };
+    }
+    if (review.authorId === actor.principalId) {
+      const document = await this.deps.knowledge.getDocument(actor, workspaceId, review.documentId);
+      await this.access(actor, document, "knowledge:publish");
+      throw new PlatformConflictError("An independent reviewer is required");
+    }
+    const access = await this.protectedReviews!.eligible(actor, review, context);
+    if (!access) throw new PlatformNotFoundError("Review not found");
+    if (review.version !== version) throw new PlatformConflictError("Review or draft changed; reload");
+    return { review, document: context.document, ...access };
+  }
+
   private async load(actor: RequestActor, workspaceId: string, reviewId: string, version: number) {
     const review = await this.deps.reader.findReview(workspaceId, reviewId);
     if (!review) throw new PlatformNotFoundError("Review not found");
@@ -217,8 +326,11 @@ export class PublicationService {
         document.refinerySource ? { sourceResource: { id: document.refinerySource.sourceId, workspaceId: document.workspaceId, type: "knowledge-source" as const } } : {}) };
   }
 
-  indexingAccess(actor: RequestActor,document: KnowledgeDocument) {
-    return this.access(actor,document,"knowledge:publish");
+  async indexingAccess(actor: RequestActor, document: KnowledgeDocument) {
+    const proof = await this.access(actor, document, "knowledge:publish");
+    const provenance = await this.deps.knowledge.documentProvenanceValidity(actor, document.workspaceId, document);
+    if (!provenance.accessible) throw new PlatformNotFoundError("Publication unavailable");
+    return this.combine(proof, this.provenanceProof(provenance, proof.evaluatedAt));
   }
   private async access(actor: RequestActor, document: KnowledgeDocument, action: Permission): Promise<AuthorisationWriteProof> {
     return this.combine(
@@ -257,11 +369,12 @@ export class PublicationService {
 
   private async commit(actor: RequestActor, document: KnowledgeDocument, previous: PublicationReview, updated: PublicationReview,
     nextDocument: KnowledgeDocument, action: AuditAction, proof: AuthorisationWriteProof,
-    approval?: PublicationApproval, publication: Publication | null = null) {
+    approval?: PublicationApproval, publication: Publication | null = null, reviewAuthorizationId?: string) {
     const audit = this.event(actor, updated, action, approval);
     if (action === "publication:approval:invalidate" && approval?.invalidatedAt) audit.timestamp = approval.invalidatedAt;
     const result = await this.deps.transactions.commitReview({ previousDocument: document, updatedDocument: nextDocument,
-      previousReview: previous, updatedReview: updated, publication, audit, proof }, this.deps.clock);
+      previousReview: previous, updatedReview: updated, publication, audit, proof,
+      ...(reviewAuthorizationId && { reviewAuthorizationId }) }, this.deps.clock);
     if (result !== "updated") throw new PlatformConflictError("Review, draft or access changed; reload");
   }
 

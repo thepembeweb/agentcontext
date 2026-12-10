@@ -487,6 +487,21 @@ export class AgentContextApiClient {
     if (response.status !== 201) throw new AgentContextApiError(ApiError.parse(response.body));
     return PublicationReviewResponse.parse(response.body).data;
   }
+  async getProtectedPublicationProjection(id: string, reviewId: string, signal?: AbortSignal) {
+    const response = await this.client.getProtectedPublicationProjection({ params: { id, reviewId }, ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return apiContract.getProtectedPublicationProjection.responses[200].parse(response.body).data;
+  }
+  async authorizePublicationReviewer(id: string, reviewId: string, expectedVersion: number, reviewerId: string, expiresAt: string) {
+    const response = await this.client.authorizePublicationReviewer({ params: { id, reviewId }, body: { expectedVersion, reviewerId, expiresAt } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return PublicationReviewResponse.parse(response.body).data;
+  }
+  async revokePublicationReviewer(id: string, reviewId: string, expectedVersion: number) {
+    const response = await this.client.revokePublicationReviewer({ params: { id, reviewId }, body: { expectedVersion } });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return PublicationReviewResponse.parse(response.body).data;
+  }
   async requestPublicationChanges(id: string, reviewId: string, expectedVersion: number, message: string) {
     const response = await this.client.requestPublicationChanges({ params: { id, reviewId }, body: { expectedVersion, message } });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));

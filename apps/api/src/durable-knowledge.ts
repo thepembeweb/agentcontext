@@ -6,7 +6,8 @@ import { ProductionRanker } from "@agentcontext/application";
 import { MongoRetrieval } from "@agentcontext/adapters-mongodb";
 import type { EmbeddingProvider,RerankingProvider,RetrievalDistribution } from "@agentcontext/ports";
 import { fingerprint, IamPlatform, IamState, KnowledgeRequest, MongoAuditEvents, MongoKnowledgeDocuments, MongoKnowledgeEvaluation, MongoKnowledgeSources,
-  MongoPublication, MongoRefinery, PersistenceError, type ManagedSourceFixture, type MongoInfrastructure } from "@agentcontext/adapters-mongodb";
+  MongoConfluencePublicationReviews, MongoPublication, MongoRefinery, PersistenceError, type ManagedSourceFixture,
+  type MongoInfrastructure, type SyntheticConfluenceReviewEntitlements } from "@agentcontext/adapters-mongodb";
 import type { AccountRepository, Clock, IdGenerator } from "@agentcontext/ports";
 import { confluenceSourceBatch, type ConfluenceSourceProjection } from "@agentcontext/contracts/confluence-source";
 import type { ConfluenceSourceFence } from "@agentcontext/adapters-mongodb";
@@ -33,6 +34,7 @@ type ConfluenceSourceChannel = {
 };
 export type ControlledKnowledgeOptions = { managedSources?: readonly ManagedSourceFixture[]; failIndex?: () => boolean;
   confluenceSources?: ConfluenceSourceChannel;
+  syntheticConfluenceReviewEntitlements?: SyntheticConfluenceReviewEntitlements;
   githubSources?: readonly (GitHubSourceChannel & { connectorId: string })[];
   canonicalGitHubSources?: GitHubSourceChannel & { workspaceId: string };
   productionRetrieval?: ProductionRetrievalOptions; processSnapshot?: typeof extractSnapshot };
@@ -80,6 +82,8 @@ function compose(a: Admission,ids: IdGenerator,options: ControlledKnowledgeOptio
     confluence && { key: confluence.verificationKey, fence: confluence.fence,
       inventory: connectorId => confluence.inventory(organisation.id,workspace.id,{ sessionToken: proof.sessionToken },connectorId)
         .catch(() => missing()) });
+  const fenceConfluenceOrigins = sourceRepo.fenceConfluenceOrigins.bind(sourceRepo);
+  const requireConfluenceDisclosure = () => { if (confluence) request.requireAtDisclosure(fenceConfluenceOrigins); };
   const refineryRepo = new MongoRefinery(request);
   const evaluations = new MongoKnowledgeEvaluation(request);
   const accountsById = new Map<string,ReturnType<AccountRepository["findById"]>>();
@@ -200,7 +204,9 @@ function compose(a: Admission,ids: IdGenerator,options: ControlledKnowledgeOptio
     }
     await request.disclose();
   } : undefined,config.supportedEmbeddings);
-  const publications = store ?? new MongoPublication(request,options.failIndex);
+  const protectedReviews = new MongoConfluencePublicationReviews(request, confluence?.verificationKey,
+    !config && runtime.isCredentialFixture() ? options.syntheticConfluenceReviewEntitlements : undefined);
+  const publications = store ?? new MongoPublication(request, options.failIndex, protectedReviews, sourceRepo);
   const production = store && config && new ProductionRanker({ store,embedding: config.embedding,voyage: config.voyage,search: store.atlas,
     resolve: async vector => {
       const active = await store.serving();
@@ -210,7 +216,7 @@ function compose(a: Admission,ids: IdGenerator,options: ControlledKnowledgeOptio
     },
     ids,narrow: deadline => request.narrow(deadline),defaultTier: config.defaultTier,organisationId: organisation.id,workspaceId: workspace.id,monotonic: () => performance.now(),
     ...(config.chunking && { chunking: config.chunking.version }),remainingAuthorityMs: () => request.deadline-clock.now().getTime(),disclose: () => request.disclose() });
-  const publication: PublicationService = new PublicationService({ ...deps,reader: publications,transactions: publications,knowledge,memberships,accounts });
+  const publication: PublicationService = new PublicationService({ ...deps,reader: publications,transactions: publications,knowledge,memberships,accounts,protectedReviews });
   const retrieval = new RetrievalService({ chunks: publications,publications,knowledge,refinery,...(production && { production }) });
   const freshness = new KnowledgeFreshnessService({ knowledge,publications,refinery: refineryRepo,sources,clock,
     ...(store && { generationState: doc => store.freshness(doc) }) });
@@ -219,7 +225,7 @@ function compose(a: Admission,ids: IdGenerator,options: ControlledKnowledgeOptio
     documentProvenance: (who,ws,doc) => knowledge.documentProvenanceValidity(who,ws,doc),
     agents: { listByWorkspace: async () => [] },grants: { listByWorkspace: async () => a.grants },
     transactions: { addGrant: async () => missing(),removeGrant: async () => missing() } });
-  return { knowledge,sources,ingestion,sourceRepo,refinery,publication,retrieval,freshness,evaluation,permissions };
+  return { knowledge,sources,ingestion,sourceRepo,refinery,publication,retrieval,freshness,evaluation,permissions,requireConfluenceDisclosure };
 }
 
 export function durableKnowledge(runtime: MongoInfrastructure,org: string,clock: Clock,ids: IdGenerator,ws: string,authenticate: Authenticator,
@@ -237,12 +243,17 @@ export function durableKnowledge(runtime: MongoInfrastructure,org: string,clock:
   const auth: ActorAuthentication = { authenticate: token => open(token),authenticateMutation: (token,csrf) => open(token,csrf) };
   const getAuth = async () => auth;
   const source = sourceOperations(async () => services!.sources,getAuth);
+  const guarded = <K extends "publication" | "retrieval" | "evaluation" | "freshness">(name: K) => async () => {
+    const current = services!;
+    current.requireConfluenceDisclosure();
+    return current[name];
+  };
   const handlers: Partial<Record<Operation,Handler>> = {
     evaluatePermission: evaluatePermissionOperation(getAuth,async () => services!.permissions),
     ...knowledgeOperations(async () => services!.knowledge,getAuth),
-    ...publicationOperations(async () => services!.publication,getAuth),
-    ...evaluationOperations(async () => services!.evaluation,getAuth),
-    ...retrievalOperations(async () => services!.retrieval,async () => services!.freshness,getAuth),
+    ...publicationOperations(guarded("publication"),getAuth),
+    ...evaluationOperations(guarded("evaluation"),getAuth),
+    ...retrievalOperations(guarded("retrieval"),guarded("freshness"),getAuth),
     listSources: source.listSources,getSource: source.getSource,createSource: source.createSource,updateSource: source.updateSource,
     listSourceSnapshots: source.listSourceSnapshots,previewSource: source.previewSource,syncSource: source.syncSource,listConnectors: source.listConnectors,
     ...ingestionOperations(async () => services!.ingestion,getAuth,async (workspaceId,id,authenticateActor) => {
@@ -296,6 +307,7 @@ export function durableKnowledge(runtime: MongoInfrastructure,org: string,clock:
   }
   async function assistantRetrieval(token: string): Promise<Pick<RetrievalService,"search"|"getCitation">> {
     const user = await open(token);
+    services!.requireConfluenceDisclosure();
     function check(who: RequestActor,workspaceId: string) {
       if (who.principalId !== user.id || who.organisationId !== org || workspaceId !== ws) missing();
     }

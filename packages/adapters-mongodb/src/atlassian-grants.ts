@@ -54,8 +54,7 @@ export class MongoAtlassianGrantRegistry {
   }
 
   /** This write and exact-generation release contend on the same document. */
-  async fence(tx: TransactionContext, reservation: AtlassianGrantReservation) {
-    const database = this.runtime.db.databaseName;
+  async fence(tx: TransactionContext, reservation: AtlassianGrantReservation, database = this.runtime.db.databaseName) {
     const collection = tx.collection("atlassian_grant_reservations", database);
     const generation = this.record(reservation, "held");
     const owner = this.record(reservation, "owner");
@@ -64,6 +63,12 @@ export class MongoAtlassianGrantRegistry {
       ...generation, $or: [{ fence: { $exists: false } }, { fence: { $lt: Number.MAX_SAFE_INTEGER } }]
     }, { $inc: { fence: 1 } });
     if (!result.modifiedCount) fail("conflict");
+  }
+
+  async held(tx: TransactionContext, reservation: AtlassianGrantReservation, database = this.runtime.db.databaseName) {
+    const collection = tx.collection("atlassian_grant_reservations", database);
+    return this.matches(await collection.findOne({ id: reservation.generation }), reservation, "held") &&
+      this.matches(await collection.findOne({ id: reservation.grantKey }), reservation, "owner");
   }
 
   assertHeld(raw: AtlassianGrantReservation) {

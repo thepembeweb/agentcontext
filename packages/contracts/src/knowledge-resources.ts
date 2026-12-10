@@ -31,14 +31,23 @@ export const PublicationReviewDto = z.object({
   status: z.enum(["awaiting-review", "changes-requested", "approved", "published", "superseded", "archived"]),
   changeRequest: z.object({ requestedBy: id, requestedAt: timestamp, message: z.string().trim().min(1).max(1000) }).strict().nullable(),
   approvals: z.array(z.object({ id, reviewerId: id, authorId: id, revisionId: id, policy: PublicationPolicyDto,
-    selfApproval: z.boolean(), approvedAt: timestamp, invalidatedAt: timestamp.nullable() }).strict()).max(1000),
+    selfApproval: z.boolean(), approvedAt: timestamp, invalidatedAt: timestamp.nullable(), reviewAuthorizationId: id.optional() }).strict()).max(1000),
   version: z.number().int().positive().safe()
 }).strict() satisfies z.ZodType<PublicationReview>;
 export const SubmitPublicationReviewInput = z.object({ expectedRevisionId: id }).strict();
 export const PublicationReviewVersionInput = z.object({ expectedVersion: z.number().int().positive().safe() }).strict();
 export const PublicationChangeRequestInput = PublicationReviewVersionInput.extend({ message: z.string().trim().min(1).max(1000) }).strict();
 export const PublicationReviewResponse = z.object({ data: PublicationReviewDto }).strict();
-export const PublicationReviewsResponse = z.object({ data: z.array(PublicationReviewDto) }).strict();
+const protectedReviewSummary = z.object({
+  reviewerId: id.nullable(), expiresAt: timestamp.nullable(), status: z.enum(["pending", "active", "expired", "revoked", "blocked"]),
+  canManage: z.boolean(), canReview: z.boolean()
+}).strict();
+export const PublicationReviewListItemDto = PublicationReviewDto.extend({ protectedReview: protectedReviewSummary.optional() });
+export const PublicationReviewsResponse = z.object({ data: z.array(PublicationReviewListItemDto) }).strict();
+export const AuthorizePublicationReviewerInput = PublicationReviewVersionInput.extend({ reviewerId: id, expiresAt: timestamp }).strict();
+export const ProtectedPublicationProjectionResponse = z.object({ data: z.object({
+  review: PublicationReviewDto, expiresAt: timestamp, markdown: content
+}).strict() }).strict();
 
 export const QuickNoteDto = z.object({
   id, workspaceId: id, title, content, tags, createdBy: id, createdAt: timestamp, updatedAt: timestamp,
