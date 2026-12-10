@@ -53,7 +53,7 @@ export class PublicationService {
         ? await protectedReviews.eligible({ ...actor, principalId: context.authorization.reviewerId }, review, context) : null;
       const canManage = ordinary && !!await protectedReviews.issuer(actor, context.document);
       if (!(assigned && eligible) && !canManage && !(ordinary && review.authorId === actor.principalId)) continue;
-      if (assigned && eligible) await protectedReviews.confirm(review, eligible);
+      if (eligible) await protectedReviews.confirm(review, eligible);
       result.push({ ...review, protectedReview: {
         reviewerId: context.authorization?.reviewerId ?? null, expiresAt: context.authorization?.expiresAt ?? null,
         status: protectedReviews.status(context, !!eligible), canManage,

@@ -2,7 +2,7 @@ import type { AuditEvent, Connector, ConnectorResource, IngestionJob, IngestionO
 import type { AuthorisationWriteProof as Proof, IngestionDirectory, IngestionTransactions, SourceDirectory, SourceSyncCommit, SourceTransactions } from "@agentcontext/ports";
 import { IngestionOutputDto } from "@agentcontext/contracts";
 import { retainedConfluenceSourceIsAuthentic,validateConfluenceSourceCommit,type ConfluenceSourceFence } from "./confluence-source-seal";
-import { confluenceSourceProjection } from "@agentcontext/contracts/confluence-source";
+import { confluenceSourceProjection, type ConfluenceSourceProjection } from "@agentcontext/contracts/confluence-source";
 import { IamState } from "./iam-state";
 import { githubRepositoryInventory } from "@agentcontext/contracts/github-reads";
 import type { z } from "zod";
@@ -47,6 +47,7 @@ export class MongoKnowledgeSources implements SourceDirectory, SourceTransaction
   }
   private readonly activations = new Map<string,Promise<{ fixture: ManagedSourceFixture; resources: ConnectorResource[] } | null>>();
   private readonly githubProjections = new Map<string,Promise<z.output<typeof githubRepositoryInventory>>>();
+  private readonly confluenceOrigins = new Map<string, ConfluenceSourceProjection>();
   constructor(readonly request: KnowledgeRequest, fixtures: readonly ManagedSourceFixture[],private readonly github?: GitHubSourceProjections,
     private readonly githubSealKeys?: ReadonlyMap<string,string>,private readonly canonicalGitHub?: CanonicalGitHubSources,
     private readonly confluence?: { key: string; fence: ConfluenceSourceFence; inventory(connectorId: string): Promise<unknown> }) {
@@ -112,7 +113,16 @@ export class MongoKnowledgeSources implements SourceDirectory, SourceTransaction
     const result = confluenceSourceProjection.parse(await this.confluence.inventory(id));
     requireState(result.binding.id === id && this.request.clock.now().getTime() < result.validUntil);
     this.request.narrow(result.validUntil);
+    // Retain the first authority used by this request, even if later reads see a newer enrollment.
+    if (!this.confluenceOrigins.has(id)) this.confluenceOrigins.set(id,result);
     return result;
+  }
+
+  async fenceConfluenceOrigins(rows: KnowledgeRows) {
+    if (!this.confluence) return;
+    for (const projection of this.confluenceOrigins.values()) {
+      await this.confluence.fence(rows.tx,this.request.actor,projection);
+    }
   }
 
   async findConnector(ws: string,id: string): Promise<Connector | null> {

@@ -5,6 +5,7 @@ import type { AuthorisationWriteProof as Proof, PublicationCommit, PublicationDi
 import { KnowledgeRequest, KnowledgeRows, requireState, retainGeneration, same } from "./knowledge-state";
 import { fingerprint, type Row } from "./schema";
 import type { MongoConfluencePublicationReviews } from "./confluence-publication-review";
+import type { MongoKnowledgeSources } from "./knowledge-sources";
 
 async function review(r: KnowledgeRows,row: Row<"knowledge_reviews">): Promise<PublicationReview> {
   const approvals = (await r.list("knowledge_approvals",{ reviewId: row.id })).sort((a,b) => a.ordinal-b.ordinal)
@@ -15,7 +16,8 @@ async function review(r: KnowledgeRows,row: Row<"knowledge_reviews">): Promise<P
 export class MongoPublication implements PublicationDirectory, PublicationTransactions, RetrievalDirectory {
   readonly resumableIndexing = true;
   constructor(protected readonly request: KnowledgeRequest,private readonly failIndex?: () => boolean,
-    private readonly protectedReviews?: MongoConfluencePublicationReviews) {}
+    private readonly protectedReviews?: MongoConfluencePublicationReviews,
+    private readonly sources?: Pick<MongoKnowledgeSources,"fenceConfluenceOrigins">) {}
   listReviews(ws: string) { return this.request.read(ws,async r => {
     const reviews: PublicationReview[] = [];
     for (const row of await r.list("knowledge_reviews",{})) reviews.push(await review(r,row));
@@ -104,6 +106,7 @@ export class MongoPublication implements PublicationDirectory, PublicationTransa
       const chunks = blocks.length > 1000 ? [] : await createChunks({ ...doc,title: publication.title },revision,p);
       const failed = !chunks.length || !!this.failIndex?.() || chunks.some(c => !KnowledgeChunkDto.safeParse(c).success);
       const staged = await this.request.commit("index-stage",{ p,doc,chunks,failed },[],pin,"updated",async (r,c) => {
+        await this.sources?.fenceConfluenceOrigins(r);
         requireState(c.doc.status !== "archived" && c.doc.publishedRevisionId === c.p.revisionId && c.p.status === "published" &&
           ["pending","failed"].includes(c.p.indexingStatus) && same((await r.one("knowledge_documents",{ id: doc.id }))?.value ?? null,c.doc));
         const attempt = c.p.indexingAttempt+1, indexingStatus = c.failed ? "failed" : "indexing";
@@ -116,6 +119,7 @@ export class MongoPublication implements PublicationDirectory, PublicationTransa
     }
     let rejectedManifest = false;
     const activation = await this.request.commit("index-activate",{ doc,p,generation },[],pin,"updated",async (r,c) => {
+      await this.sources?.fenceConfluenceOrigins(r);
       const g = await r.one("knowledge_generations",{ id: c.generation,status: "staged" });
       const current = await r.one("knowledge_publications",{ id: c.p.id,"value.status": "published","value.indexingStatus": "indexing" });
       const d = await r.one("knowledge_documents",{ id: c.doc.id });

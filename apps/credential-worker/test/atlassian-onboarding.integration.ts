@@ -3042,61 +3042,120 @@ it("M6.10e commits signed Confluence snapshots through ordinary Knowledge sync a
   } finally { await t.f.close(); }
 },60_000);
 
+async function protectedConfluenceProposal(t: TestFixture) {
+  const { pin,host,service,api } = await confluenceKnowledgeEnrollment(t,"page");
+  confluenceFixture(t);
+  const { p,call } = host;
+  const other = { sessionToken: confluenceProofHash("synthetic-reviewer-session"),
+    csrfToken: confluenceProofHash("synthetic-reviewer-csrf") };
+  await t.f.db.collection("iam_sessions").updateOne({ id: t.f.second.sessionId },{ $set: {
+    secretHash: confluenceProofHash(other.sessionToken),csrfSecretHash: confluenceProofHash(other.csrfToken)
+  } });
+  const source = await host.create(pin.id,false);
+  const sp = { ...p,sourceId: source.id };
+  await expect(call("syncSource",sp,{},other)).rejects.toBeInstanceOf(PlatformNotFoundError);
+  const sync = apiContract.syncSource.responses[200].parse((await call("syncSource",sp,{})).body).data;
+  expect(sync.source.currentSnapshotIds).toEqual(sync.snapshots.map(item => item.id));
+  const snapshot = sync.snapshots[0]!;
+  expect(snapshot).toMatchObject({ sourceId: source.id,externalRevision: "4",contentHash: await sha256("Confluence fixture evidence"),
+    metadata: { cloudId,spaceId: space.id,pageId: page.id,rootId: "",provider: "atlassian-confluence" } });
+  const stored = await t.f.db.collection("knowledge_snapshots").findOne({ id: snapshot.id });
+  expect(stored).toMatchObject({ confluenceAcquisition: { signature: expect.any(String),sourceRevision: 1 },
+    bindingVersion: 1 });
+  const job = { ...p,jobId: sync.job!.id };
+  await call("runIngestionJob",job,{});
+  const session = apiContract.createRefinementSession.responses[201].parse((await call("createRefinementSession",p,{
+    ingestionJobId: job.jobId,title: "Confluence evidence",objective: "Preserve the source evidence"
+  })).body).data;
+  expect(session.evidence).toEqual(expect.arrayContaining([expect.objectContaining({
+    type: "source",sourceSnapshotId: snapshot.id,sourceLocator: snapshot.sourceLocator,sourceRevision: "4"
+  })]));
+  const rp = { ...p,sessionId: session.session.id };
+  const answered = apiContract.answerRefinementQuestion.responses[200].parse((await call("answerRefinementQuestion",rp,{
+    expectedVersion: session.version,questionId: session.session.questions[0]!.id,text: "The reviewed fixture describes Confluence evidence."
+  })).body).data;
+  const draft = apiContract.generateRefinementDraft.responses[200].parse((await call("generateRefinementDraft",rp,{
+    expectedVersion: answered.version
+  })).body).data;
+  const reviewed = apiContract.reviewRefinementDraft.responses[200].parse((await call("reviewRefinementDraft",rp,{
+    expectedVersion: draft.version
+  })).body).data;
+  const collection = apiContract.createCollection.responses[201].parse((await call("createCollection",p,{
+    name: "Controlled Confluence",description: "",tags: []
+  })).body).data;
+  const document = apiContract.convertRefinementSession.responses[201].parse((await call("convertRefinementSession",rp,{
+    collectionId: collection.id,title: "Confluence evidence",slug: "confluence-evidence",description: "",tags: [],
+    changeSummary: "Protected source evidence",expectedVersion: reviewed.version
+  })).body).data;
+  const dp = { ...p,documentId: document.id };
+  const revisions = apiContract.listDocumentRevisions.responses[200].parse((await call("listDocumentRevisions",dp)).body).data;
+  expect(revisions).toEqual([expect.objectContaining({ id: document.currentDraftRevisionId,
+    provenance: expect.arrayContaining([{ type: "source",referenceId: snapshot.id }]) })]);
+  const review = apiContract.submitPublicationReview.responses[201].parse((await call("submitPublicationReview",dp,{
+    expectedRevisionId: document.currentDraftRevisionId
+  })).body).data;
+  expect(review.authorId).toBe(t.f.actor.principalId);
+  return { pin,host,service,api,other,sp,snapshot,stored,job,collection,document,dp,revisions,review };
+}
+
+function confluenceReviewEntitlement(t: TestFixture, proposal: Awaited<ReturnType<typeof protectedConfluenceProposal>>) {
+  const { pin,host,snapshot,stored,job,collection,document,dp } = proposal;
+  const { organisationId,workspaceId } = t.f.actor;
+  const scope = { organisationId,workspaceId };
+  const reviewerId = t.f.second.principalId;
+  const proofRows = t.f.db.collection("synthetic_confluence_review_entitlements");
+  host.setEntitlements(async (tx, query) => {
+    const evidence = await tx.collection("synthetic_confluence_review_entitlements").updateAndRead(
+      { ...query, active: true }, { $inc: { fence: 1 } });
+    return evidence ? { id: evidence.id, version: evidence.version, validUntil: evidence.validUntil } : null;
+  });
+  const bind = async (review: typeof proposal.review) => {
+    const revisions = apiContract.listDocumentRevisions.responses[200].parse(
+      (await host.call("listDocumentRevisions", dp)).body).data;
+    const revision = revisions.find(item => item.id === review.revisionId)!;
+    const origin = await t.f.db.collection("knowledge_jobs").findOne({ id: job.jobId });
+    await proofRows.updateOne({ id: "provider-content-entitlement" }, {
+      $set: { ...scope, reviewId: review.id, reviewerId, purpose: "publication-review", active: true,
+        validUntil: t.testClock.now().getTime() + 600_000,
+        binding: fingerprint([scope, review.id, document.id, collection.id, document.refinerySource, job.jobId,
+          origin!.bindingVersion, revision.id, review.authorId, revision.contentHash, pin.id,
+          [[snapshot.id, stored!.bindingVersion, snapshot.externalRevision, snapshot.contentHash, stored!.confluenceAcquisition.signature]]]) },
+      $inc: { version: 1 }, $setOnInsert: { fence: 0 }
+    }, { upsert: true });
+  };
+  const authorize = async (review: typeof proposal.review) => {
+    await bind(review);
+    return apiContract.authorizePublicationReviewer.responses[200].parse(
+      (await host.call("authorizePublicationReviewer", { ...host.p, reviewId: review.id }, {
+        expectedVersion: review.version, reviewerId, expiresAt: new Date(t.testClock.now().getTime() + 60_000).toISOString()
+      })).body).data;
+  };
+  return { bind,authorize,proofRows };
+}
+
+async function atKnowledgeBoundary(t: TestFixture, operation: string, changeAuthority: () => Promise<unknown>,
+  verify: () => Promise<void>) {
+  const transaction = t.f.runtime.transaction.bind(t.f.runtime);
+  let reached = false;
+  const hook = vi.spyOn(t.f.runtime, "transaction").mockImplementation(async (...args) => {
+    if (!reached && args[0] === operation) {
+      reached = true;
+      await changeAuthority();
+    }
+    return transaction(...args);
+  });
+  try {
+    await verify();
+    expect(reached).toBe(true);
+  } finally { hook.mockRestore(); }
+}
+
 it("M6.10e-R02 resolves the independent reviewer authority conflict through exact entitled review and canonical publication", async () => {
   const t = await fixture();
   try {
-    const { pin,host,service } = await confluenceKnowledgeEnrollment(t,"page");
-    confluenceFixture(t);
+    const proposal = await protectedConfluenceProposal(t);
+    const { pin,host,service,other,sp,snapshot,document,dp,revisions,review } = proposal;
     const { p,call } = host;
-    const other = { sessionToken: confluenceProofHash("synthetic-reviewer-session"),
-      csrfToken: confluenceProofHash("synthetic-reviewer-csrf") };
-    await t.f.db.collection("iam_sessions").updateOne({ id: t.f.second.sessionId },{ $set: {
-      secretHash: confluenceProofHash(other.sessionToken),csrfSecretHash: confluenceProofHash(other.csrfToken)
-    } });
-    const source = await host.create(pin.id,false);
-    const sp = { ...p,sourceId: source.id };
-    await expect(call("syncSource",sp,{},other)).rejects.toBeInstanceOf(PlatformNotFoundError);
-    const sync = apiContract.syncSource.responses[200].parse((await call("syncSource",sp,{})).body).data;
-    expect(sync.source.currentSnapshotIds).toEqual(sync.snapshots.map(item => item.id));
-    const snapshot = sync.snapshots[0]!;
-    expect(snapshot).toMatchObject({ sourceId: source.id,externalRevision: "4",contentHash: await sha256("Confluence fixture evidence"),
-      metadata: { cloudId,spaceId: space.id,pageId: page.id,rootId: "",provider: "atlassian-confluence" } });
-    const stored = await t.f.db.collection("knowledge_snapshots").findOne({ id: snapshot.id });
-    expect(stored).toMatchObject({ confluenceAcquisition: { signature: expect.any(String),sourceRevision: 1 },
-      bindingVersion: 1 });
-    const job = { ...p,jobId: sync.job!.id };
-    await call("runIngestionJob",job,{});
-    const session = apiContract.createRefinementSession.responses[201].parse((await call("createRefinementSession",p,{
-      ingestionJobId: job.jobId,title: "Confluence evidence",objective: "Preserve the source evidence"
-    })).body).data;
-    expect(session.evidence).toEqual(expect.arrayContaining([expect.objectContaining({
-      type: "source",sourceSnapshotId: snapshot.id,sourceLocator: snapshot.sourceLocator,sourceRevision: "4"
-    })]));
-    const rp = { ...p,sessionId: session.session.id };
-    const answered = apiContract.answerRefinementQuestion.responses[200].parse((await call("answerRefinementQuestion",rp,{
-      expectedVersion: session.version,questionId: session.session.questions[0]!.id,text: "The reviewed fixture describes Confluence evidence."
-    })).body).data;
-    const draft = apiContract.generateRefinementDraft.responses[200].parse((await call("generateRefinementDraft",rp,{
-      expectedVersion: answered.version
-    })).body).data;
-    const reviewed = apiContract.reviewRefinementDraft.responses[200].parse((await call("reviewRefinementDraft",rp,{
-      expectedVersion: draft.version
-    })).body).data;
-    const collection = apiContract.createCollection.responses[201].parse((await call("createCollection",p,{
-      name: "Controlled Confluence",description: "",tags: []
-    })).body).data;
-    const document = apiContract.convertRefinementSession.responses[201].parse((await call("convertRefinementSession",rp,{
-      collectionId: collection.id,title: "Confluence evidence",slug: "confluence-evidence",description: "",tags: [],
-      changeSummary: "Protected source evidence",expectedVersion: reviewed.version
-    })).body).data;
-    const dp = { ...p,documentId: document.id };
-    const revisions = apiContract.listDocumentRevisions.responses[200].parse((await call("listDocumentRevisions",dp)).body).data;
-    expect(revisions).toEqual([expect.objectContaining({ id: document.currentDraftRevisionId,
-      provenance: expect.arrayContaining([{ type: "source",referenceId: snapshot.id }]) })]);
-    const review = apiContract.submitPublicationReview.responses[201].parse((await call("submitPublicationReview",dp,{
-      expectedRevisionId: document.currentDraftRevisionId
-    })).body).data;
-    expect(review.authorId).toBe(t.f.actor.principalId);
     const reviewParams = { ...p,reviewId: review.id }, version = { expectedVersion: review.version };
     await expect(call("approvePublicationReview",reviewParams,version)).rejects.toThrow("An independent reviewer is required");
     await expect(call("approvePublicationReview",reviewParams,version,other)).rejects.toBeInstanceOf(PlatformNotFoundError);
@@ -3123,20 +3182,9 @@ it("M6.10e-R02 resolves the independent reviewer authority conflict through exac
     const revoke = async (expectedVersion: number) => apiContract.revokePublicationReviewer.responses[200].parse(
       (await call("revokePublicationReviewer", reviewParams, { expectedVersion })).body).data;
     const docs = t.f.db.collection("knowledge_documents");
-    const jobs = t.f.db.collection("knowledge_jobs");
     const now = () => t.testClock.now().getTime();
-    const proofRows = t.f.db.collection("synthetic_confluence_review_entitlements");
-    await proofRows.insertOne({ ...scope, id: "provider-content-entitlement", version: 1, reviewId: review.id, reviewerId,
-      validUntil: now() + 600_000, purpose: "publication-review", active: true, fence: 0,
-      binding: fingerprint([scope, review.id, document.id, collection.id, (await docs.findOne({ id: document.id }))!.value.refinerySource,
-        job.jobId, (await jobs.findOne({ id: job.jobId }))!.bindingVersion, revisions[0]!.id, review.authorId, revisions[0]!.contentHash,
-        pin.id, [[snapshot.id, stored!.bindingVersion, snapshot.externalRevision, snapshot.contentHash, stored!.confluenceAcquisition.signature]]])
-    });
-    host.setEntitlements(async (tx, query) => {
-      const evidence = await tx.collection("synthetic_confluence_review_entitlements").updateAndRead(
-        { ...query, active: true }, { $inc: { fence: 1 } });
-      return evidence ? { id: evidence.id, version: evidence.version, validUntil: evidence.validUntil } : null;
-    });
+    const { bind,proofRows } = confluenceReviewEntitlement(t,proposal);
+    await bind(review);
 
     await proofRows.updateOne({ id: "provider-content-entitlement" }, { $set: { active: false } });
     await expect(assign(review.version)).rejects.toThrow("entitlement is unavailable");
@@ -3268,15 +3316,7 @@ it("M6.10e-R02 resolves the independent reviewer authority conflict through exac
     await expect(call("getProtectedPublicationProjection", nextReview, undefined, other)).rejects.toBeInstanceOf(PlatformNotFoundError);
     await expect(call("authorizePublicationReviewer", nextReview, { reviewerId, expectedVersion: replacement.version, expiresAt: expires() }))
       .rejects.toThrow("entitlement is unavailable");
-    const replacementRevision = apiContract.listDocumentRevisions.responses[200].parse(
-      (await call("listDocumentRevisions", dp)).body).data.find(item => item.id === replacement.revisionId)!;
-    await proofRows.updateOne({ id: "provider-content-entitlement" }, {
-      $set: { reviewId: replacement.id, binding: fingerprint([scope, replacement.id, document.id, collection.id, document.refinerySource,
-        job.jobId, (await jobs.findOne({ id: job.jobId }))!.bindingVersion, replacementRevision.id, review.authorId,
-        replacementRevision.contentHash, pin.id, [[snapshot.id, stored!.bindingVersion, snapshot.externalRevision,
-          snapshot.contentHash, stored!.confluenceAcquisition.signature]]]) },
-      $inc: { version: 1 }
-    });
+    await bind(replacement);
     const replacementAssigned = apiContract.authorizePublicationReviewer.responses[200].parse((await call("authorizePublicationReviewer",
       nextReview, { reviewerId, expectedVersion: replacement.version, expiresAt: expires() })).body).data;
     const rejection = apiContract.requestPublicationChanges.responses[200].parse((await call("requestPublicationChanges", nextReview,
@@ -3293,6 +3333,105 @@ it("M6.10e-R02 resolves the independent reviewer authority conflict through exac
     expect(await t.f.db.collection("knowledge_snapshots").countDocuments({ id: snapshot.id })).toBe(1);
   } finally { await t.f.close(); }
 },300_000);
+
+it.each(["projection", "queue", "decision"] as const)(
+  "M6.10e-R02-R01 withholds the protected review %s when entitlement is withdrawn before disclosure", async surface => {
+    const t = await fixture();
+    try {
+      const proposal = await protectedConfluenceProposal(t);
+      const { review,host,other } = proposal;
+      const { authorize,proofRows } = confluenceReviewEntitlement(t,proposal);
+      const assigned = await authorize(review);
+      const { p,call } = host, params = { ...p,reviewId: review.id };
+      const projection = () => call("getProtectedPublicationProjection",params,undefined,other);
+      expect((await projection()).status).toBe(200);
+      const request = surface === "projection" ? projection : surface === "queue"
+        ? () => call("listPublicationReviews",p,undefined,other)
+        : () => call("approvePublicationReview",params,{ expectedVersion: assigned.version },other);
+      await atKnowledgeBoundary(t,"knowledge-disclosure",
+        () => proofRows.updateOne({ id: "provider-content-entitlement" },{ $set: { active: false }, $inc: { version: 1 } }),
+        async () => { await expect(request()).rejects.toBeInstanceOf(PlatformNotFoundError); });
+      expect((await t.f.db.collection("iam_memberships").findOne({ userId: t.f.second.principalId }))?.status).toBe("active");
+      if (surface === "decision") {
+        // The response is withheld independently of the authorized decision committed earlier.
+        expect(await t.f.db.collection("knowledge_approvals").countDocuments({ reviewId: review.id })).toBe(1);
+      }
+    } finally { await t.f.close(); }
+  },120_000
+);
+
+it.each([
+  { boundary: "knowledge-index-stage", label: "staging a retry", status: "failed" },
+  { boundary: "knowledge-index-activate", label: "activating a retry", status: "indexing" },
+  { boundary: "knowledge-disclosure", label: "disclosing a retained citation", status: "indexed" }
+] as const)("M6.10e-R02-R01 enforces origin withdrawal while $label", async ({ boundary,status }) => {
+  const t = await fixture();
+  try {
+    const proposal = await protectedConfluenceProposal(t);
+    const { api,pin,host,other,review,document,dp,revisions,snapshot } = proposal;
+    const { authorize } = confluenceReviewEntitlement(t,proposal);
+    const { p,call } = host;
+    const publish = async (candidate: typeof review) => {
+      const assigned = await authorize(candidate);
+      const params = { ...p,reviewId: candidate.id };
+      const approved = apiContract.approvePublicationReview.responses[200].parse(
+        (await call("approvePublicationReview",params,{ expectedVersion: assigned.version },other)).body).data;
+      expect((await call("publishReview",params,{ expectedVersion: approved.version })).status).toBe(200);
+    };
+    const search = { query: "Confluence fixture evidence",strategy: "lexical" };
+    const results = async () => apiContract.searchKnowledge.responses[200].parse((await call("searchKnowledge",p,search)).body).data;
+    const citation = (params: { id: string; documentId: string; revisionId: string; chunkId: string }) => call("getCitation",params);
+    await publish(review);
+    const first = (await results()).find(item => item.citation.provenance.some(entry => entry.referenceId === snapshot.id))!.citation;
+    const firstCitation = { ...dp,revisionId: first.revisionId,chunkId: first.chunkId };
+
+    const draft = apiContract.saveDocument.responses[200].parse((await call("saveDocument",dp,{
+      title: document.title,slug: document.slug,description: document.description,tags: document.tags,
+      expectedRevisionId: review.revisionId,markdown: revisions[0]!.markdown + "\n\nAdditional Confluence information",
+      changeSummary: "Update the indexed revision"
+    })).body).data;
+    const replacement = apiContract.submitPublicationReview.responses[201].parse(
+      (await call("submitPublicationReview",dp,{ expectedRevisionId: draft.currentDraftRevisionId })).body).data;
+    host.setIndexFailure(true);
+    await publish(replacement);
+    expect((await results()).map(item => item.citation.revisionId)).toContain(review.revisionId);
+    expect((await citation(firstCitation)).status).toBe(200);
+    const publications = apiContract.listDocumentPublications.responses[200].parse((await call("listDocumentPublications",dp)).body).data;
+    const index = publications.find(item => item.revisionId === replacement.revisionId)!;
+    expect(index.indexingStatus).toBe("failed");
+    const retry = () => call("retryPublicationIndexing",{ ...dp,publicationId: index.id },{});
+    host.setIndexFailure(false);
+
+    const retireOrigin = async () => {
+      const current = await api.status({ id: pin.id });
+      const abandoned = await api.abandon(command(current,"withdraw-index-origin"));
+      expect(abandoned.accessRevision).toBeGreaterThan(current.accessRevision);
+    };
+    if (boundary === "knowledge-disclosure") {
+      expect((await retry()).status).toBe(200);
+      const active = (await results()).find(item => item.citation.revisionId === replacement.revisionId)!.citation;
+      const activeCitation = { ...dp,revisionId: active.revisionId,chunkId: active.chunkId };
+      expect((await citation(firstCitation)).status).toBe(200);
+      expect((await citation(activeCitation)).status).toBe(200);
+      await atKnowledgeBoundary(t,boundary,retireOrigin,
+        async () => { await expect(citation(firstCitation)).rejects.toBeInstanceOf(PlatformNotFoundError); });
+      await expect(citation(activeCitation)).rejects.toBeInstanceOf(PlatformNotFoundError);
+    } else {
+      await atKnowledgeBoundary(t,boundary,retireOrigin,
+        async () => { await expect(retry()).rejects.toMatchObject({ code: "not_found" }); });
+      expect(await t.f.db.collection("knowledge_documents").findOne({ id: document.id }))
+        .toMatchObject({ value: { searchableRevisionId: review.revisionId } });
+      expect(await t.f.db.collection("knowledge_generations").countDocuments({ publicationId: index.id,status: "active" })).toBe(0);
+      await expect(retry()).rejects.toBeInstanceOf(PlatformNotFoundError);
+    }
+    expect(await t.f.db.collection("knowledge_publications").findOne({ id: index.id }))
+      .toMatchObject({ value: { indexingStatus: status } });
+    expect((await t.f.db.collection("iam_memberships").findOne({ userId: t.f.actor.principalId }))?.status).toBe("active");
+    await expect(results()).rejects.toBeInstanceOf(PlatformNotFoundError);
+    await expect(citation(firstCitation)).rejects.toBeInstanceOf(PlatformNotFoundError);
+    expect(await t.f.db.collection("knowledge_snapshots").countDocuments({ id: snapshot.id })).toBe(1);
+  } finally { await t.f.close(); }
+},180_000);
 
 it("M6.10e-R01 preserves exact Confluence snapshot provenance and withholds tampered or locally revoked history", async () => {
   const t = await fixture();

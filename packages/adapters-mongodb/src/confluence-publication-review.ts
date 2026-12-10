@@ -7,6 +7,7 @@ import { MongoAtlassianGrantRegistry } from "./atlassian-grants";
 import { MongoAtlassianRefresh } from "./atlassian-refresh";
 import { atlassianReservation, atlassianSetupBinding } from "./atlassian-setup-schema";
 import { retainedConfluenceSourceIsAuthentic } from "./confluence-source-seal";
+import { fail, PersistenceError } from "./errors";
 import { IamState } from "./iam-state";
 import { digestText, KnowledgeRequest, KnowledgeRows, requireState, same } from "./knowledge-state";
 import { decode, fingerprint } from "./schema";
@@ -38,9 +39,15 @@ export class MongoConfluencePublicationReviews implements ConfluencePublicationR
   async confirm(workspaceId: string, review: PublicationReview, authorizationId: string, validUntil: number | null) {
     requireState(workspaceId === this.request.scope.workspaceId);
     this.request.narrow(validUntil);
-    await this.request.retrievalTransaction("confluence-publication-review-disclosure", async rows => {
-      await this.assertCurrent(rows, review, authorizationId);
-    });
+    const check = async (rows: KnowledgeRows) => {
+      try { await this.assertCurrent(rows, review, authorizationId); }
+      catch (error) {
+        if (error instanceof PersistenceError && error.code === "conflict") fail("not_found");
+        throw error;
+      }
+    };
+    await this.request.retrievalTransaction("confluence-publication-review-disclosure", check);
+    this.request.requireAtDisclosure(check);
   }
 
   change(input: Parameters<ConfluencePublicationReviews["change"]>[0]) {
