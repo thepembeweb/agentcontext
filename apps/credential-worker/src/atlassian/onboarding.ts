@@ -10,6 +10,7 @@ import {
   atlassianSetupVersion
 } from "@agentcontext/contracts/atlassian-onboarding";
 import type { AtlassianSetupCommand } from "@agentcontext/contracts/atlassian-onboarding";
+import { atlassianAccountCandidate, atlassianManagementPageSize, atlassianManagementQuery } from "@agentcontext/contracts";
 import type { AtlassianConnection, AtlassianSelection } from "@agentcontext/contracts/atlassian-verification";
 import {
   atlassianRefreshMaterial, configuredProvider, internalId, interruptible, matchesResubmissionProof, resubmissionProof,
@@ -34,7 +35,7 @@ import {
 } from "./verification";
 import type { AtlassianVerificationEnrollment } from "./verification";
 
-type CallbackContinuation = { organisationId: string; setupId: string; callback: AtlassianCallback; expiresAt: number };
+type CallbackContinuation = { organisationId: string; workspaceId: string; setupId: string; callback: AtlassianCallback; expiresAt: number };
 type Access = { accessToken: string; expiresAt: number };
 type TransientGrant = { token: Access; material: z.infer<typeof atlassianRefreshMaterial>; authority: string; expiresAt: number };
 type Operation = Parameters<VerificationAuthority["assertCurrent"]>[0];
@@ -273,7 +274,7 @@ export async function composeAtlassianOnboarding(runtime: MongoInfrastructure, g
     const input = inputOf(atlassianCallbackContinuation, handle);
     clearExpired(continuations);
     const key = sha(input.handle), staged = continuations.get(key);
-    if (!staged || staged.organisationId !== actor.organisationId) throw new AtlassianFailure("authority-denied");
+    if (!staged || staged.organisationId !== actor.organisationId || staged.workspaceId !== actor.workspaceId) throw new AtlassianFailure("authority-denied");
     clearExpired(transient);
     if ("code" in staged.callback && transient.size >= 1024) throw new AtlassianFailure("authority-denied");
     const claim = await repo.claim(actor, staged.setupId, sha(staged.callback.state), "error" in staged.callback);
@@ -408,6 +409,12 @@ export async function composeAtlassianOnboarding(runtime: MongoInfrastructure, g
 
   function management(actor: Attribution) {
     return {
+      async list(input: unknown) {
+        currentConfig();
+        const { after } = inputOf(atlassianManagementQuery, input);
+        return { ...await repo.list(actor, after, atlassianManagementPageSize), applicationId: application.applicationId, profiles: application.profiles,
+          activationAvailable: operations !== undefined };
+      },
       create(input: unknown) {
         currentConfig();
         return repo.create(actor, inputOf(atlassianSetupCreate, input));
@@ -466,15 +473,38 @@ export async function composeAtlassianOnboarding(runtime: MongoInfrastructure, g
           return observePendingSites(transport, snapshot.row.data.product, atlassianScopesByProfile[snapshot.row.data.profile]);
         });
       },
-      async selectSite(input: unknown) {
+      async inspectAccount(input: unknown) {
+        currentConfig();
+        const { cloudId, ...version } = inputOf(atlassianSelectSite.omit({ operationId: true }), input);
+        const snapshot = await repo.load(actor, version.id, version);
+        const { product, profile, accountId } = snapshot.row.data;
+        return within(snapshot, async signal => {
+          const pending = pendingGrant(actor, snapshot);
+          const token = pending?.token ?? cached(snapshot);
+          const scope = pending ? { ...snapshot, deadline: Math.min(snapshot.deadline, pending.expiresAt) } : snapshot;
+          if (!pending) await admitted(actor, snapshot, signal);
+          const transport = new AtlassianTransport(settings.send, clock,
+            authority(actor, scope, signal, scoped(snapshot, cloudId, true)), token.accessToken, token.expiresAt);
+          const sites = await observePendingSites(transport, product, atlassianScopesByProfile[profile]);
+          if (!sites.sites.some(site => site.cloudId === cloudId)) throw new AtlassianFailure("site-inaccessible");
+          const observed = await observePendingAccount(transport, product, cloudId, accountId ?? undefined);
+          await current(actor, scope);
+          return transport.finish(atlassianAccountCandidate, { cloudId, accountId: observed });
+        });
+      },
+      async selectSite(input: unknown, expectedAccount?: string) {
         currentConfig();
         const { cloudId, ...command } = inputOf(atlassianSelectSite, input);
         const prior = await repo.resume(actor, command, "site-selected", cloudId);
-        if (prior.completed) return prior.snapshot.row.data;
+        if (prior.completed) {
+          if (expectedAccount !== undefined && prior.snapshot.row.data.accountId !== expectedAccount) throw new AtlassianFailure("account-mismatch");
+          return prior.snapshot.row.data;
+        }
         const snapshot = prior.snapshot, { row, attempt } = snapshot;
         if (!attempt) throw new AtlassianFailure("authority-denied");
         const pending = pendingGrant(actor, snapshot);
         if (attempt.status === "admitting") {
+          if (expectedAccount !== undefined && attempt.reservation?.candidate.accountId !== expectedAccount) throw new AtlassianFailure("account-mismatch");
           if (fingerprint(attempt.reservation?.command) !== fingerprint({ ...command, cloudId })) {
             throw new AtlassianFailure("authority-denied");
           }
@@ -488,7 +518,9 @@ export async function composeAtlassianOnboarding(runtime: MongoInfrastructure, g
             token.accessToken, token.expiresAt);
           const sites = await observePendingSites(transport, row.data.product, atlassianScopesByProfile[row.data.profile]);
           if (!sites.sites.some(site => site.cloudId === cloudId)) throw new AtlassianFailure("site-inaccessible");
-          const accountId = await observePendingAccount(transport, row.data.product, cloudId, row.data.accountId ?? undefined);
+          const observed = await observePendingAccount(transport, row.data.product, cloudId, row.data.accountId ?? expectedAccount);
+          const { accountId } = await transport.finish(atlassianAccountCandidate, { cloudId, accountId: observed });
+          if (expectedAccount !== undefined && accountId !== expectedAccount) throw new AtlassianFailure("account-mismatch");
           const grantKey = fingerprint(["atlassian-grant-v1", application.clientId, accountId]);
           const candidate = { accountId, cloudId, grantKey };
           await current(actor, scope);
@@ -581,7 +613,20 @@ export async function composeAtlassianOnboarding(runtime: MongoInfrastructure, g
     };
   }
 
+  async function stageCallback(organisationId: string, query: unknown) {
+    currentConfig();
+    const callback = callbackQuery(query);
+    clearExpired(continuations);
+    if (continuations.size >= 1024) throw new AtlassianFailure("authority-denied");
+    const { setupId, workspaceId } = await repo.checkCallback(inputOf(internalId, organisationId), sha(callback.state));
+    const handle = opaque(), key = sha(handle);
+    if (continuations.has(key)) throw new AtlassianFailure("invalid-configuration");
+    continuations.set(key, { organisationId, workspaceId, setupId, callback, expiresAt: clock.now().getTime() + 60_000 });
+    return { continuation: inputOf(atlassianCallbackContinuation, { handle }), workspaceId };
+  }
+
   return {
+    browser: settings.operationalFixtures && { redirectUri: application.redirectUri, stageCallback },
     knowledge: operations && {
       verificationKey: operations.verificationKey,
       fence: operations.fenceConfluenceSource,
@@ -597,21 +642,18 @@ export async function composeAtlassianOnboarding(runtime: MongoInfrastructure, g
         return operations.authenticate(actor).acquireConfluenceSource(input,cancellation);
       }
     },
+    async readManagement(organisationId: string, workspaceId: string, proof: { sessionToken: string }) {
+      currentConfig();
+      const actor = await credentialReadActor(runtime, clock, inputOf(internalId, organisationId), inputOf(internalId, workspaceId), proof);
+      return { list: management(actor).list };
+    },
     async authenticate(organisationId: string, workspaceId: string, proof: z.input<typeof credentialSessionProof>) {
       currentConfig();
       const actor = await credentialActor(runtime, clock, inputOf(internalId, organisationId), inputOf(internalId, workspaceId), proof);
       return { ...management(actor), operational: operations?.authenticate(actor) };
     },
     async stageCallback(organisationId: string, query: unknown) {
-      currentConfig();
-      const callback = callbackQuery(query);
-      clearExpired(continuations);
-      if (continuations.size >= 1024) throw new AtlassianFailure("authority-denied");
-      const setupId = await repo.checkCallback(inputOf(internalId, organisationId), sha(callback.state));
-      const handle = opaque(), key = sha(handle);
-      if (continuations.has(key)) throw new AtlassianFailure("invalid-configuration");
-      continuations.set(key, { organisationId, setupId, callback, expiresAt: clock.now().getTime() + 60_000 });
-      return inputOf(atlassianCallbackContinuation, { handle });
+      return (await stageCallback(organisationId, query)).continuation;
     },
     async drain() {
       while (pendingTransport.size) await Promise.allSettled([...pendingTransport]);

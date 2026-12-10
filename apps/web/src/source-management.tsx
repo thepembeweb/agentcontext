@@ -14,8 +14,8 @@ type SourceType = SourceInput["type"];
 
 class WorkspaceAccessLost extends Error {}
 
-export function SourceManagementPanel({ client, workspace, userId }: {
-  client: AgentContextApiClient; workspace: Workspace | undefined; userId: string;
+export function SourceManagementPanel({ client, workspace, userId, preferredEnrollment }: {
+  client: AgentContextApiClient; workspace: Workspace | undefined; userId: string; preferredEnrollment?: string | undefined;
 }) {
   const disclosure = useCredentialDisclosure();
   const queryClient = useQueryClient();
@@ -75,7 +75,7 @@ export function SourceManagementPanel({ client, workspace, userId }: {
   const active = sources.data?.find((item) => item.id === selected);
   const permissions = currentWorkspace.data?.access.permissions ?? [];
   return <section><h2>Knowledge Sources</h2>
-    <p>Connectors and selections are simulated. No credentials or external services are used.</p>
+    <p>Synchronization uses the saved scope and current permissions for the selected source.</p>
     <ErrorMessage error={error} />
     {(connectors.isLoading || sources.isLoading || collections.isLoading || notes.isLoading) && <p>Loading sources...</p>}
     {connectors.data && sources.data && collections.data && notes.data && currentWorkspace.data && <>
@@ -91,13 +91,14 @@ export function SourceManagementPanel({ client, workspace, userId }: {
       <ul>{sources.data.map((source) => <li key={source.id}>
         <button className="quiet" onClick={() => setSelected(source.id)}>{source.name} ({source.type}, {source.syncStatus})</button>
       </li>)}</ul>
-      {active && <SourceForm key={active.id} client={client} workspaceId={id} userId={userId} source={active}
+      {active && <SourceForm key={active.id} client={client} workspaceId={id} userId={userId} source={active} preferredEnrollment={preferredEnrollment}
         connectors={connectors.data} collections={collections.data} notes={notes.data} refresh={refresh} onCreated={setSelected} />}
       {active && <button className="secondary" onClick={() => setSelected("")}>New source</button>}
       {active && <IngestionJobs client={client} workspaceId={id} userId={userId} sourceId={active.id} />}
     </>}
     {!active && sources.data && collections.data && notes.data && permissions.includes("knowledge:create") &&
-      <SourceForm key="new" client={client} workspaceId={id} userId={userId} connectors={connectors.data}
+      <SourceForm key={preferredEnrollment ?? "new"} client={client} workspaceId={id} userId={userId} connectors={connectors.data}
+        preferredEnrollment={preferredEnrollment}
         collections={collections.data} notes={notes.data} refresh={refresh} onCreated={setSelected} />}
   </section>;
 }
@@ -191,15 +192,15 @@ function ConnectorCard({ client, workspaceId, userId, connector, sources, refres
   </div>;
 }
 
-function SourceForm({ client, workspaceId, userId, source, connectors, collections, notes, refresh, onCreated }: {
+function SourceForm({ client, workspaceId, userId, source, connectors, collections, notes, refresh, onCreated, preferredEnrollment }: {
   client: AgentContextApiClient; workspaceId: string; userId: string; source?: Source; connectors: Connector[] | undefined;
   collections: Awaited<ReturnType<AgentContextApiClient["listCollections"]>>;
   notes: Awaited<ReturnType<AgentContextApiClient["listQuickNotes"]>>;
-  refresh: () => Promise<void>; onCreated: (id: string) => void;
+  refresh: () => Promise<void>; onCreated: (id: string) => void; preferredEnrollment?: string | undefined;
 }) {
-  const [type, setType] = useState<SourceType>(source?.type ?? "collection");
+  const [type, setType] = useState<SourceType>(source?.type ?? (preferredEnrollment ? "confluence" : "collection"));
   const [name, setName] = useState(source?.name ?? "");
-  const [connectorId, setConnectorId] = useState(source?.connectorId ?? "");
+  const [connectorId, setConnectorId] = useState(source?.connectorId ?? preferredEnrollment ?? "");
   const [collectionId, setCollectionId] = useState(source?.type === "collection" ? source.configuration.collectionId : "");
   const [noteIds, setNoteIds] = useState<string[]>(source?.type === "quick-notes" ? source.configuration.noteIds : []);
   const [pageUrl, setPageUrl] = useState(source?.type === "confluence" ? source.configuration.pageUrl ?? "" : "");
@@ -225,6 +226,8 @@ function SourceForm({ client, workspaceId, userId, source, connectors, collectio
   const permission = useResourceUpdate(client, workspaceId, userId, "knowledge-source", source?.id ?? "");
   const selectedConnector = connectors?.find((item) => item.id === connectorId);
   const managed = selectedConnector?.ownership.type === "organisation";
+  const enrolledConfluence = !!selectedConnector && type === "confluence" && connectorId === preferredEnrollment;
+  const pickExactConfluence = type === "confluence" && (managed || enrolledConfluence);
   const hasGitHubInventory = selectedConnector?.resources.some(resource => resource.kind === "repository" &&
     /^[1-9]\d*$/u.test(resource.providerResourceId));
   const repositoryPicker = type === "git" && (managed || hasGitHubInventory);
@@ -241,10 +244,10 @@ function SourceForm({ client, workspaceId, userId, source, connectors, collectio
         ? selectedManagedConfluenceResource.providerResourceId.slice("tree:".length)
         : selectedManagedConfluenceResource?.kind === "page" ? selectedManagedConfluenceResource.providerResourceId : null;
       return { name, type, connectorId, configuration: {
-        pageUrl: managed ? null : pageUrl || null,
-        space: managed ? managedKind === "space" ? managedConfluenceResourceId : null : space || null,
-        pageId: managed ? managedPageId : pageId || null,
-        includeChildren: managed ? managedKind === "page-tree" : children
+        pageUrl: pickExactConfluence ? null : pageUrl || null,
+        space: pickExactConfluence ? managedKind === "space" ? managedConfluenceResourceId : null : space || null,
+        pageId: pickExactConfluence ? managedPageId : pageId || null,
+        includeChildren: pickExactConfluence ? managedKind === "page-tree" : children
       } };
     }
     if (type === "jira") return { name, type, connectorId, configuration: { project, issue: managed ? null : issue || null,
@@ -308,8 +311,8 @@ function SourceForm({ client, workspaceId, userId, source, connectors, collectio
         if (type === "git") setRepository("");
       }}><option value="">Select connector</option>
       {options.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label>}
-    {((managed && (type === "confluence" || type === "jira")) || repositoryPicker) &&
-      <label>{type === "git" && !managed ? "Repository" : "Shared resource"}<select required value={type === "confluence" ? managedConfluenceResourceId : type === "jira" ? project : repository}
+    {(pickExactConfluence || (managed && type === "jira") || repositoryPicker) &&
+      <label>{type === "git" && !managed ? "Repository" : enrolledConfluence ? "Verified Confluence resource" : "Shared resource"}<select required value={type === "confluence" ? managedConfluenceResourceId : type === "jira" ? project : repository}
         onChange={(event) => {
           if (type === "confluence") setManagedConfluenceResourceId(event.target.value);
           else if (type === "jira") setProject(event.target.value);
@@ -318,10 +321,10 @@ function SourceForm({ client, workspaceId, userId, source, connectors, collectio
           .filter((resource) => type !== "confluence" || ["space", "page", "page-tree"].includes(resource.kind))
           .map((resource) =>
           <option key={resource.id} value={resource.providerResourceId}>{resource.name}</option>)}</select></label>}
-    {type === "confluence" && <>{!managed && <><label>Page URL<input type="url" value={pageUrl} onChange={(event) => setPageUrl(event.target.value)} /></label>
+    {type === "confluence" && <>{!pickExactConfluence && <><label>Page URL<input type="url" value={pageUrl} onChange={(event) => setPageUrl(event.target.value)} /></label>
       <label>Space<input value={space} onChange={(event) => setSpace(event.target.value)} /></label>
       <label>Page ID<input value={pageId} onChange={(event) => setPageId(event.target.value)} /></label></>}
-      {!managed && <label><input type="checkbox" checked={children} onChange={(event) => setChildren(event.target.checked)} />Include child pages</label>}</>}
+      {!pickExactConfluence && <label><input type="checkbox" checked={children} onChange={(event) => setChildren(event.target.checked)} />Include child pages</label>}</>}
     {type === "jira" && <>{!managed && <><label>Project<input required value={project} onChange={(event) => setProject(event.target.value)} /></label>
       <label>Issue<input value={issue} onChange={(event) => setIssue(event.target.value)} /></label>
       <label>JQL<input value={jql} onChange={(event) => setJql(event.target.value)} /></label></>}

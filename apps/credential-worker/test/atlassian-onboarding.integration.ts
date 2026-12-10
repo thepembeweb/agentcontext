@@ -1,4 +1,7 @@
 import { createHash } from "node:crypto";
+import { createServer, request } from "node:http";
+import { once } from "node:events";
+import { createAtlassianManagementHandler } from "../src/atlassian/management";
 import { expect, it, vi } from "vitest";
 import { applyMigrations, fingerprint, IamPlatform, IamState, migrationStatus, MongoAuditEvents, MongoExecutionPolicies, MongoExecutionStore, MongoExecutionTools, MongoGraphState, PersistenceError,
   verifyIndexes, type ExecutionAuthority } from "@agentcontext/adapters-mongodb";
@@ -21,7 +24,7 @@ import { executionFixture } from "../../../packages/adapters-mongodb/test/execut
 import { jiraReadEffects, jiraReadRegistrations } from "../../api/src/jira-read-tools";
 import { confluenceReadEffects, confluenceReadRegistrations } from "../../api/src/confluence-read-tools";
 import { atlassianConfluenceEvidence, type ConfluenceReadId } from "@agentcontext/contracts/confluence-reads";
-import { apiContract } from "@agentcontext/contracts";
+import { apiContract, type AtlassianManagementCommand } from "@agentcontext/contracts";
 import { durableKnowledge } from "../../api/src/durable-knowledge";
 import { credentialBinding, reference, versionReference } from "@agentcontext/credential-management";
 import { composeAtlassianOnboarding } from "../src/atlassian/onboarding";
@@ -54,7 +57,7 @@ const version = ({ id, setupRevision, accessRevision }: AtlassianSetupStatus) =>
 function response(url: URL, request: RequestInit) {
   if (url.href === "https://auth.atlassian.com/oauth/token") {
     expect(request.method).toBe("POST");
-    expect(JSON.parse(String(request.body))).toMatchObject({ code, client_secret: secret });
+    expect(JSON.parse(String(request.body))).toMatchObject({ code, client_secret: secret, redirect_uri: application.redirectUri });
     return token();
   }
   expect(url.origin).toBe("https://api.atlassian.com");
@@ -110,6 +113,121 @@ async function fixture() {
   return { f, attach, initialize, callback, independent, send, proof, testClock, advance: (ms: number) => { time += ms; } };
 }
 
+
+it.each(["jira", "confluence-spaces", "confluence-pages", "confluence-trees-v1"] as const)(
+  "M6.10f protected HTTP onboarding, exact selection and retirement for %s", async profile => {
+    const t = await fixture();
+    let serial = 0;
+    const origin = new URL(application.redirectUri);
+    await t.independent();
+    const { service } = await t.attach(t.f.runtime, t.f.runtime, {
+      operationalFixtures: true, currentApplication: () => ({ ...application, profiles: [profile], grantRegistryDatabase: t.f.database })
+    });
+    const server = createServer(createAtlassianManagementHandler({
+      workload: service, organisationId: t.f.actor.organisationId, fixtureAuthorizationCode: code, ids: { next: prefix => prefix + "-" + ++serial }
+    }));
+    try {
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      const address = server.address();
+      if (address === null || typeof address === "string") throw new Error("Missing fixture HTTP listener");
+      const path = apiContract.listAtlassianSetups.path.replace(":id", t.f.actor.workspaceId);
+      function http(path: string, command?: AtlassianManagementCommand, headers: Record<string, string> = {}) {
+        return new Promise<{ status: number; body: string; location?: string }>((resolve, reject) => {
+          const outgoing = request({ hostname: "127.0.0.1", port: (address as { port: number }).port, path,
+            method: command ? "POST" : "GET", headers: { host: origin.host,
+              cookie: "agentcontext_session=" + t.proof.sessionToken, ...(command && {
+                "content-type": "application/json", origin: origin.origin, "x-csrf-token": t.proof.csrfToken
+              }), ...headers } }, incoming => {
+            incoming.setEncoding("utf8");
+            let body = "";
+            incoming.on("data", (chunk: string) => { body += chunk; });
+            incoming.on("error", reject);
+            incoming.on("end", () => resolve({ status: incoming.statusCode ?? 0, body,
+              ...(incoming.headers.location && { location: incoming.headers.location }) }));
+          });
+          outgoing.on("error", reject);
+          outgoing.end(command ? JSON.stringify(command) : undefined);
+        });
+      }
+
+      async function operation(input: AtlassianManagementCommand) {
+        const result = await http(path, input);
+        expect(result.status, result.body).toBe(200);
+        for (const protectedValue of [access, refresh, secret, code]) expect(result.body).not.toContain(protectedValue);
+        return apiContract.operateAtlassianSetup.responses[200].parse(JSON.parse(result.body)).data;
+      }
+
+      async function setup(input: AtlassianManagementCommand) {
+        const result = await operation(input);
+        if (result.kind !== "setup") throw new Error("Missing canonical setup status");
+        return result.setup;
+      }
+
+      const create = { operation: "create", operationId: "m610f-create", profile } as const;
+      expect((await http(path, create, { origin: "https://untrusted.example.test" })).status).toBe(403);
+      expect((await http(path, create, { "x-csrf-token": "z".repeat(43) })).status).toBe(403);
+      const created = await setup(create);
+      const begun = await operation({ operation: "begin", ...command(created, "m610f-consent") });
+      if (begun.kind !== "authorization") throw new Error("Missing authorization start");
+      const consent = new URL(begun.result.authorizationUrl!);
+      expect(consent.origin).toBe(origin.origin);
+      const providerPage = await http(consent.pathname + consent.search);
+      expect(providerPage.body).toContain("Atlassian fixture consent");
+      expect(providerPage.body).not.toContain(code);
+      const callback = await http(consent.pathname + consent.search + "&decision=allow");
+      expect(callback.status).toBe(303);
+      expect(callback.location).not.toContain(code);
+      const location = new URL(callback.location!);
+      const handle = new URLSearchParams(location.hash.split("?")[1]).get("handle");
+      expect(handle).toMatch(/^[A-Za-z0-9_-]{43}$/u);
+      const continuation = { operation: "continue-callback", handle: handle! } as const;
+      expect((await http(path.replace("/workspace/", "/foreign/"), continuation)).status).toBe(403);
+      const admitted = await setup(continuation);
+      expect((await http(path, continuation)).status).toBe(403);
+
+      const sites = await operation({ operation: "discover-sites", ...version(admitted) });
+      expect(sites).toMatchObject({ kind: "sites", result: { sites: [{ cloudId }, { cloudId: secondCloud }] } });
+      const account = await operation({ operation: "inspect-account", cloudId: secondCloud, ...version(admitted) });
+      expect(account).toEqual({ kind: "account", result: { cloudId: secondCloud, accountId } });
+      const selectSite = { operation: "select-site", ...command(admitted, "m610f-site"), cloudId: secondCloud } as const;
+      expect((await http(path, { ...selectSite, accountId: "wrong-account" })).status).toBe(403);
+      const selectedSite = await setup({ ...selectSite, accountId });
+      expect(selectedSite).toMatchObject({ cloudId: secondCloud, accountId, selection: null, verifiedAt: null });
+
+      const selection = profile === "jira" ? { product: "jira", projectIds: [project.id] } as const :
+        profile === "confluence-spaces" ? { product: "confluence", selection: { kind: "spaces", spaceIds: [space.id] } } as const :
+          { product: "confluence", selection: { kind: profile === "confluence-pages" ? "page" : "page-tree", spaceId: space.id, pageId: page.id } } as const;
+      const pageCandidate = profile === "confluence-pages" || profile === "confluence-trees-v1" ? { page: { spaceId: space.id, pageId: page.id } } : {};
+      const resources = await operation({ operation: "discover-resources", ...version(selectedSite), ...pageCandidate });
+      expect(resources).toMatchObject({ kind: "resources", result: { product: selection.product, complete: true } });
+      const selected = await setup({ operation: "select-resources", ...command(selectedSite, "m610f-select"),
+        selection: structuredClone(selection) as import("@agentcontext/contracts/atlassian-verification").AtlassianSelection });
+      expect((await http(path, { operation: "verify", ...command(selectedSite, "m610f-stale") })).status).toBe(409);
+      const verified = await setup({ operation: "verify", ...command(selected, "m610f-verify") });
+      expect(verified).toMatchObject({ progress: "verified_inactive", selection });
+      const changed = await setup({ operation: "select-site", ...command(verified, "m610f-change-site"), cloudId, accountId });
+      expect(changed).toMatchObject({ cloudId, selection: null, verifiedAt: null, progress: "resource_selection" });
+      expect(changed.accessRevision).toBeGreaterThan(verified.accessRevision);
+      const scoped = await setup({ operation: "select-resources", ...command(changed, "m610f-select-replacement"),
+        selection: structuredClone(selection) as import("@agentcontext/contracts/atlassian-verification").AtlassianSelection });
+      const reverified = await setup({ operation: "verify", ...command(scoped, "m610f-reverify") });
+      const active = await setup({ operation: "activate", ...command(reverified, "m610f-activate") });
+      expect(active.progress).toBe("operational");
+      const list = await http(path);
+      expect(apiContract.listAtlassianSetups.responses[200].parse(JSON.parse(list.body)).data.setups).toEqual([{ ...active, management: "available" }]);
+      expect((await http(path.replace("/workspace/", "/foreign/"))).status).toBe(404);
+      const retired = await setup({ operation: "retire", ...command(active, "m610f-retire") });
+      expect(retired).toMatchObject({ progress: "reauthorization_required", selection: null, verifiedAt: null, retirement: "scheduled" });
+    } finally {
+      const closed = once(server, "close");
+      server.close();
+      await closed;
+      await service.drain();
+      await t.f.close();
+    }
+  }, 45_000
+);
 
 it("extends an accepted 011 registry and preserves its complete migration receipts", async () => {
   const f = await testDatabase();

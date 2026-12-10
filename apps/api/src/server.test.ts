@@ -1106,6 +1106,7 @@ for (const mode of ["mock", "simulated"] as const) {
         "listManagedAwsSetups", "createManagedAwsSetup", "inspectManagedAwsSetup", "changeManagedAwsSetup",
         "readManagedAwsTemplate", "readManagedAwsParameters",
         "listGitHubSetups", "createGitHubSetup", "inspectGitHubSetup", "operateGitHubSetup", "submitGitHubPat",
+        "listAtlassianSetups", "operateAtlassianSetup",
         "listCollections", "createCollection", "getCollection", "updateCollection", "archiveCollection",
         "listDocuments", "createDocument", "getDocument", "saveDocument", "listDocumentRevisions", "restoreDocument", "archiveDocument",
         "listQuickNotes", "getQuickNote", "createQuickNote", "updateQuickNote", "archiveQuickNote", "promoteQuickNote",
@@ -1145,6 +1146,9 @@ for (const mode of ["mock", "simulated"] as const) {
       const admin = session(await checkResponse("login", 200, {
         body: JSON.stringify({ email: "olivia@example.test", password: demoPassword })
       }));
+      await check("listAtlassianSetups", 503, { ...admin, id: "workspace-checkout" });
+      await check("operateAtlassianSetup", 503, { ...admin, id: "workspace-checkout",
+        body: JSON.stringify({ operation: "create", operationId: "coverage-atlassian", profile: "jira" }) });
       await check("listGitHubSetups", 200, admin);
       const managedGitHub = apiContract.createGitHubSetup.responses[201].parse(await check("createGitHubSetup", 201, {
         ...admin, body: JSON.stringify({ operationId: "coverage-github-app", authentication: "github-installation" })

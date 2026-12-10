@@ -1,4 +1,5 @@
 import GitHubManagementPanel, { readGitHubReturn } from "./github-management";
+import { readAtlassianReturn } from "./atlassian-return";
 import { QueryClient, QueryClientProvider, useIsMutating, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { lazy, Suspense, useEffect, useRef, useState, type FormEvent } from "react";
 import { AgentContextApiClient, AgentContextApiError } from "@agentcontext/api-client";
@@ -36,6 +37,7 @@ const ApprovalInbox = lazy(() => import("./operation-review").then(m => ({ defau
 const ExecutionExperience = lazy(()=>import("./execution-experience"));
 const ManagementPages = lazy(() => import("./agent-management"));
 const AgentConnectors = lazy(() => import("./agent-connectors"));
+const AtlassianManagement = lazy(() => import("./atlassian-management"));
 const AuditPanel = lazy(() => import("./governance").then((module) => ({ default: module.AuditPanel })));
 const GovernanceOverview = lazy(() => import("./governance").then((module) => ({ default: module.GovernanceOverview })));
 const MembersPanel = lazy(() => import("./governance").then((module) => ({ default: module.MembersPanel })));
@@ -55,6 +57,7 @@ const SearchPanel = lazy(() => import("./search").then((module) => ({ default: m
 const EvaluationsPanel = lazy(() => import("./evaluations").then((module) => ({ default: module.EvaluationsPanel })));
 
 const initialGitHubReturn = readGitHubReturn();
+let initialAtlassianReturn = readAtlassianReturn();
 
 interface AppProps { runtimeMode: "mock" | "simulated" | "live" }
 type User = Awaited<ReturnType<AgentContextApiClient["currentUser"]>>;
@@ -80,10 +83,10 @@ const navigation = [
   { heading: "Knowledge", items: ["Knowledge", "Collections", "Quick Notes", "Knowledge Sources", "Knowledge Refinery", "Search", "Knowledge Evaluations", "Graph Explorer"] },
   { heading: "Agents", items: ["Agents", "Agent Catalog", "AWS connectors", "My Agents", "Tasks", "Executions", "Trace Explorer", "Skills", "Tools", "Agent Builder", "Scouts", "Triggers", "Artifacts"] },
   { heading: "Governance", items: ["Governance", "Users", "Workspaces", "Memberships", "Roles and permissions", "Resource access", "Tool Policies", "Approval Inbox", "Agent Evals", "Audit logs", "Usage"] },
-  { heading: "Settings", items: ["Profile", "Organisation", "Workspace settings", ...(ScenarioLab ? ["Demo environment"] : [])] }
+  { heading: "Settings", items: ["Profile", "Organisation", "Workspace settings", "Atlassian", ...(ScenarioLab ? ["Demo environment"] : [])] }
 ];
 const implemented = new Set(["Overview", "Knowledge", "Collections", "Quick Notes", "Knowledge Sources", "Knowledge Refinery", "Agents", "Governance", "Tool Policies", "Approval Inbox", "Users", "Workspaces", "Memberships",
-  "Roles and permissions", "Resource access", "Audit logs", "Profile", "Workspace settings", "Demo environment", "Organisation", "Search",
+  "Roles and permissions", "Resource access", "Audit logs", "Profile", "Workspace settings", "Atlassian", "Demo environment", "Organisation", "Search",
   "Skill Authoring", "Agent Builder", "Agent Catalog", "AWS connectors", "Skills", "Tools", "My Agents", "Executions", "Trace Explorer", "Agent Evals", "Knowledge Evaluations", "Graph Explorer", "Triggers", "Scouts", "Artifacts", "Tasks", "Notifications", "Task execution"]);
 
 export default function App({ runtimeMode }: AppProps) {
@@ -170,7 +173,8 @@ function SessionApp({ runtimeMode, client, replaceRealm, replaceScenarioRealm, h
   const [authoring] = useState(() => new Map<string, import("./skill-authoring").SessionPointer>());
   const [authoringStart,setAuthoringStart] = useState<{ws:string; base:import("./builder-fields").Pin | null; profile?:string}>();
   const gitHubReturn = runtimeMode === "live" ? initialGitHubReturn : null;
-  const [page, setPage] = useState(gitHubReturn ? "Organisation" : handoff ? "Overview" : "Agents");
+  const [atlassianReturn, setAtlassianReturn] = useState(initialAtlassianReturn);
+  const [page, setPage] = useState(atlassianReturn ? "Atlassian" : gitHubReturn ? "Organisation" : handoff ? "Overview" : "Agents");
   const [taskHash, setTaskHash] = useState(() => window.location.hash);
   const taskLink = runtimeMode === "live" ? undefined : readTaskLink(taskHash);
   const sourceLink = readCitationLink(taskHash);
@@ -186,6 +190,7 @@ function SessionApp({ runtimeMode, client, replaceRealm, replaceScenarioRealm, h
       window.history.pushState(null, "", window.location.pathname + window.location.search);
       setTaskHash("");
     }
+    if (next !== "Knowledge Sources") setSourceEnrollment(undefined);
     setPage(next);
   }
   const [runLink, setRunLink] = useState<{ws:string; id:string; after?:string | undefined; reportId?:string | undefined} | null>(null);
@@ -193,7 +198,8 @@ function SessionApp({ runtimeMode, client, replaceRealm, replaceScenarioRealm, h
   const [template, setTemplate] = useState<{ ws: string; value: Selection }>();
   const [scout, setScout] = useState<{ ws: string; value: ScoutHandoff }>();
   const [reviewedSchedules] = useState(() => new Map<string, ScoutHandoff>());
-  const [workspaceId, setWorkspaceId] = useState("");
+  const [sourceEnrollment, setSourceEnrollment] = useState<{ workspaceId: string; connectorId: string }>();
+  const [workspaceId, setWorkspaceId] = useState(atlassianReturn && "workspace" in atlassianReturn ? atlassianReturn.workspace : "");
   const [email, setEmail] = useState(handoff?.email ?? "");
   const [password, setPassword] = useState("");
   const [newPassword, setNewPassword] = useState("");
@@ -356,7 +362,9 @@ function SessionApp({ runtimeMode, client, replaceRealm, replaceScenarioRealm, h
         {active === "Graph Explorer" && <KnowledgeGraphPanel key={workspace?.id} client={client} workspace={workspace} />}
         {active === "Collections" && <CollectionsPanel key={sourceLink ? taskHash : workspace?.id} client={client} workspace={workspace} userId={currentUser.id} source={sourceLink} />}
         {active === "Quick Notes" && <QuickNotesPanel key={workspace?.id} client={client} workspace={workspace} userId={currentUser.id} />}
-        {active === "Knowledge Sources" && <SourceManagementPanel key={currentUser.id + "/" + workspace?.id} client={client} workspace={workspace} userId={currentUser.id} />}
+        {active === "Knowledge Sources" && <SourceManagementPanel key={currentUser.id + "/" + workspace?.id} client={client}
+          workspace={workspace} userId={currentUser.id} preferredEnrollment={sourceEnrollment && sourceEnrollment.workspaceId === workspace?.id
+            ? sourceEnrollment.connectorId : undefined} />}
         {active === "Knowledge Refinery" && <RefineryPanel key={workspace?.id} client={client} workspace={workspace} />}
         {active === "Search" && <SearchPanel key={workspace?.id} client={client} workspace={workspace} />}
         {active === "Knowledge Evaluations" && <EvaluationsPanel key={workspace?.id} client={client} workspace={workspace} userId={currentUser.id} />}
@@ -373,6 +381,12 @@ function SessionApp({ runtimeMode, client, replaceRealm, replaceScenarioRealm, h
         {["My Agents","Executions"].includes(active) && (workspace?.type==="agent" && workspace.access.canAccessResources ? <ExecutionExperience key={workspace.id+active} client={client} ws={workspace.id} mode={runtimeMode} profile={launch?.ws===workspace.id?launch.id:undefined} history={active==="Executions"} evaluate={pages["Agent Evals"] ? run=>{setRunLink({ws:workspace.id,id:run});setActive("Agent Evals");} : undefined} explore={(run,after)=>{setRunLink({ws:workspace.id,id:run,after});setActive("Trace Explorer");}} manage={id=>{setLaunch({ws:workspace.id,id});setActive("Agents");}}
           conversationScope={JSON.stringify([currentUser.organisationId, currentUser.id, workspace.id])} consent={() => setActive("AWS connectors")}/>:<p>Select an accessible Agent Workspace.</p>)}
         {active === "AWS connectors" && available(active) && <AgentConnectors key={currentUser.id + "/" + workspace?.id} client={client} workspace={workspace} workspaces={workspaces.data ?? []} userId={currentUser.id} orgAdmin={currentUser.organisationRole==="organisation-owner"} live={runtimeMode === "live"}/>}
+        {active === "Atlassian" && (workspace ? <AtlassianManagement key={currentUser.id + "/" + workspace.id}
+          workspace={workspace} client={client} returned={atlassianReturn} navigate={setActive}
+          openSources={connectorId => { setSourceEnrollment({ workspaceId: workspace.id, connectorId }); setActive("Knowledge Sources"); }}
+          showApprovals={!!pages["Approval Inbox"]} showAudit={!!pages["Audit logs"]}
+          consumeReturn={() => { initialAtlassianReturn = null; setAtlassianReturn(null); }} />
+          : <section><h2>Atlassian</h2><p>Select a workspace to manage Atlassian enrollments.</p></section>)}
         {active === "Governance" && <GovernanceOverview key={workspace?.id} client={client} user={currentUser} workspace={workspace} navigate={setActive} />}
         {!available(active) && <p>This page requires access in the selected workspace.</p>}
         {active === "Agent Evals" && pages["Agent Evals"] && workspace && <AgentEvals key={workspace.id} client={client} ws={workspace.id} initial={workspace.id===runLink?.ws ? runLink.id : undefined} explore={id=>{setRunLink({ws:workspace.id,id});setActive("Trace Explorer");}}/>}

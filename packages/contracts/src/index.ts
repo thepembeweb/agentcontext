@@ -895,6 +895,26 @@ const scenarioContract = c.router({
   }
 });
 
+import {
+  atlassianManagementCommand, atlassianManagementPageResponse, atlassianManagementParams,
+  atlassianManagementPath, atlassianManagementQuery, atlassianManagementResponse
+} from "./atlassian-management";
+export * from "./atlassian-management";
+
+const atlassianManagementErrors = { ...knowledgeErrors, 429: ApiError, 503: ApiError };
+export const atlassianManagementContract = c.router({
+  listAtlassianSetups: {
+    method: "GET", path: atlassianManagementPath, pathParams: atlassianManagementParams,
+    query: atlassianManagementQuery, responses: { 200: atlassianManagementPageResponse, ...atlassianManagementErrors },
+    summary: "List the current actor's protected Atlassian enrollments"
+  },
+  operateAtlassianSetup: {
+    method: "POST", path: atlassianManagementPath, pathParams: atlassianManagementParams,
+    body: atlassianManagementCommand, responses: { 200: atlassianManagementResponse, ...atlassianManagementErrors },
+    summary: "Continue OAuth or perform a revision-bound Atlassian enrollment operation"
+  }
+});
+
 const githubManagementPath = "/api/v1/github-setups";
 const githubManagementErrors = { ...knowledgeErrors, 429: ApiError, 503: ApiError };
 const githubManagementStatusResponse = z.object({ data: GitHubManagedStatus }).strict();
@@ -1097,7 +1117,7 @@ const managementContract = c.router({
   }
 });
 
-export const applicationContract: typeof taskContract & typeof artifactContract & typeof triggerContract & typeof agentEvaluationContract & typeof connectorGovernanceContract & typeof runsContract & typeof managementContract & typeof githubManagementContract & typeof awsContract & typeof publicationContract & typeof policyContract & typeof existingContract & typeof scenarioContract & typeof investigationContract & typeof answerContract = {
+export const applicationContract: typeof taskContract & typeof artifactContract & typeof triggerContract & typeof agentEvaluationContract & typeof connectorGovernanceContract & typeof runsContract & typeof managementContract & typeof githubManagementContract & typeof atlassianManagementContract & typeof awsContract & typeof publicationContract & typeof policyContract & typeof existingContract & typeof scenarioContract & typeof investigationContract & typeof answerContract = {
   ...taskContract,
   ...artifactContract,
   ...triggerContract,
@@ -1107,6 +1127,7 @@ export const applicationContract: typeof taskContract & typeof artifactContract 
   ...managementContract,
   ...awsContract,
   ...githubManagementContract,
+  ...atlassianManagementContract,
   ...publicationContract,
   ...policyContract,
   ...existingContract,
