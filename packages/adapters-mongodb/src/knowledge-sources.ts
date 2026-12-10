@@ -194,6 +194,8 @@ export class MongoKnowledgeSources implements SourceDirectory, SourceTransaction
     stored.sort((a,b) => a.ordinal-b.ordinal);
     const history: typeof stored = [];
     const versions = new Map<number,KnowledgeSource | undefined>();
+    const origin = (await rows.one("source_binding_versions",{ id: sourceId,revision: 1 }))?.value;
+    versions.set(1,origin);
     for (const row of stored) {
       if (row.confluenceAcquisition && row.githubAcquisition) continue;
       if (!versions.has(row.bindingVersion)) {
@@ -202,7 +204,7 @@ export class MongoKnowledgeSources implements SourceDirectory, SourceTransaction
       }
       const saved = versions.get(row.bindingVersion);
       if (!row.confluenceAcquisition &&
-          !await retainedGitHubSourceIsAuthentic(rows,row,source,saved,id => this.githubVerificationKey(id))) continue;
+          !await retainedGitHubSourceIsAuthentic(rows,row,origin,saved,id => this.githubVerificationKey(id))) continue;
       if (!row.githubAcquisition &&
           !await retainedConfluenceSourceIsAuthentic(rows,row,source,saved,this.confluence?.key)) continue;
       history.push(row);

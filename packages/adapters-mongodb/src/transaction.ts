@@ -41,6 +41,7 @@ function attempt(db: Db, session: ClientSession, remaining: () => number, operat
     try { return await work; } finally { pending = undefined; }
   }
   const context = {
+    databaseName: db.databaseName,
     signal: controller.signal,
     remainingMS: allowance,
     collection<T extends Document = Document>(name: string, database?: string) {

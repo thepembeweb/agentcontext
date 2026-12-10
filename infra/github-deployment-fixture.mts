@@ -15,20 +15,20 @@ import { apiContract } from "../packages/contracts/src/index";
 import { readSessionCookie } from "../packages/transport/src/cookies";
 import { githubAcceptanceRoleDigest } from "../packages/adapters-mongodb/src/github-acceptance-roles";
 import { githubSocketStartupLock,observeGitHubHost } from "./github-acceptance-host.mjs";
+import { gitHubCandidate } from "./github-acceptance-images.mjs";
 import { githubActivationEvidence } from "../apps/credential-worker/src/github/acceptance-activation";
 import { describeGitHubDeployment,githubDeploymentConfigurationHash as digest } from "../apps/credential-worker/src/github/acceptance-deployment";
 import { githubDeploymentScopeDigest,offlineGitHubPlan,type GitHubDeploymentPlan } from "../apps/credential-worker/src/github/acceptance-plan";
 
-const root = resolve(import.meta.dirname,".."), temporary = await mkdtemp(join(tmpdir(),"m69e-deployment-"));
+const root = resolve(import.meta.dirname,".."), candidate = gitHubCandidate();
+const temporary = await mkdtemp(join(tmpdir(),"m69e-deployment-"));
 const project = "m69e-fixture-"+randomUUID().slice(0,8);
 const volumeNames = ["common","edge","ordinary","worker","provision","vault","socket","ledger","channel","mongo"] as const;
 const volume = (name: typeof volumeNames[number]) => project+"-"+name;
 const stage = { name:"inputs" };
 const docker = (...args: string[]) => execFileSync("docker",args,{ cwd:root,encoding:"utf8",stdio:["ignore","pipe","pipe"],windowsHide:true,timeout:120_000 }).trim();
 const localImage = "mongo:8.0.16";
-const imageTag = process.env.GITHUB_FIXTURE_IMAGE_TAG ?? "m69e-local-check";
-if (!/^[a-z0-9][a-z0-9._-]{0,79}$/u.test(imageTag)) throw new Error("Invalid local fixture image tag");
-const images = Object.fromEntries(["edge","ordinary","protected"].map(task => [task,"agentcontext-github-"+task+":"+imageTag]));
+const images = Object.fromEntries(["edge","ordinary","protected"].map(task => [task,"agentcontext-github-"+task+":"+candidate]));
 const hostPort = async () => {
   const server = createServer();
   await new Promise<void>(done => server.listen(0,"127.0.0.1",done));
@@ -67,7 +67,6 @@ const put = async (target: string,value: string | Uint8Array | object) => {
 };
 const get = (name:string) => docker("exec",box,"cat","/fixture/"+name);
 const env = async (key: string,value: string) => { process.env["GITHUB_ACCEPTANCE_"+key] = value; };
-const candidate = execFileSync("git",["rev-parse","HEAD"],{ cwd:root,encoding:"utf8",windowsHide:true }).trim();
 const nextId = () => randomBytes(32).toString("hex");
 const accounts = { ordinary:nextId(),authentication:nextId(),management:nextId(),action:nextId() };
 const admin = nextId(), database = "ac_m69e_"+project.replaceAll("-","_"), password = "Synthetic-fixture-"+nextId(), marker = "ac-github-acceptance-canary-"+nextId();
@@ -131,12 +130,11 @@ try {
   const caFile = join(temporary,"mongo-ca.crt");
   await writeFile(caFile,ca);
   stage.name = "authenticated TLS replica set";
-  docker("run","-d","--name",mongo,"--pull","never","--network",management,"-p","127.0.0.1:"+dbPort+":27017",
+  docker("run","-d","--name",mongo,"--pull","never","--network",authority,"--network-alias","mongo","-p","127.0.0.1:"+dbPort+":27017",
     "-v",volume("mongo")+":/run/fixture-mongo:ro","--tmpfs","/data/db:uid=999,gid=999,mode=0700","--tmpfs","/data/configdb:uid=999,gid=999,mode=0700",
     "--entrypoint","bash",localImage,"-ec","exec gosu mongodb mongod --bind_ip_all --replSet github-fixture "+
     "--keyFile /run/fixture-mongo/replica.key --tlsMode requireTLS --tlsCertificateKeyFile /run/fixture-mongo/server.pem "+
     "--tlsCAFile /run/fixture-mongo/server.crt --tlsAllowConnectionsWithoutCertificates");
-  docker("network","connect","--alias","mongo",authority,mongo);
   const shell = (...args:string[]) => docker("exec",mongo,"mongosh","--tls","--tlsCAFile","/run/fixture-mongo/server.crt",
     "--host","127.0.0.1","--quiet",...args);
   await eventually(() => shell("--eval","db.adminCommand({ping:1}).ok"),"TLS replica unavailable");
@@ -219,6 +217,7 @@ try {
   try { assert.throws(inspectHost); }
   finally { docker("network","disconnect",egress,ids.ordinary); }
   const provisionedHost = inspectHost();
+  assert.equal(provisionedHost.candidate,candidate);
   const { ordinary,protectedWorker,edge,networkPolicyDigest } = provisionedHost;
   const deployment = describeGitHubDeployment({ version:1,deployment:project,candidate,baseline:plan.baseline,
     scopeDigest:githubDeploymentScopeDigest(plan),provider:"mongodb",providerConfigurationDigest:digest(provider),
@@ -515,6 +514,27 @@ try {
   assert.deepEqual(disclosed.provenance.filter(item => item.type === "source").map(item => item.referenceId).sort(),
     snapshots.map(item => item.id).sort());
 
+  stage.name = "authenticated retained source integrity";
+  const ordinaryConnection = new MongoClient("mongodb://ordinary:"+accounts.ordinary+"@127.0.0.1:"+dbPort+"/"+database+
+    "?directConnection=true&tls=true",{ tlsCAFile:caFile });
+  try {
+    const ordinaryDatabase = ordinaryConnection.db(database), retained = ordinaryDatabase.collection("knowledge_snapshots");
+    const filter = { organisationId:fixed.organisationId,workspaceId:fixed.knowledgeWorkspaceId,id:snapshots[0]!.id };
+    const originalSnapshot = await retained.findOne(filter);
+    assert.ok(originalSnapshot?.githubAcquisition);
+    await assert.rejects(retained.updateOne(filter,{ $unset: { githubAcquisition: "" } }),{ code: 13 });
+    await assert.rejects(retained.deleteOne(filter),{ code: 13 });
+    await assert.rejects(ordinaryDatabase.collection("workspace_modes").updateOne({ workspaceId:fixed.knowledgeWorkspaceId },
+      { $set: { status:"active",authorityRevision:1 } }),{ code: 13 });
+    const forgedId = "unsigned-source-downgrade";
+    await retained.insertOne({ ...filter,id:forgedId,schemaVersion:originalSnapshot.schemaVersion,bindingVersion:9000,ordinal:9000,
+      value:{ ...originalSnapshot.value,id:forgedId,metadata:{ ...originalSnapshot.value.metadata,trust:"trusted" } } });
+    assert.deepEqual(apiContract.listSourceSnapshots.responses[200].parse(await call("listSourceSnapshots",binding)).data,snapshots);
+    assert.deepEqual(apiContract.getCitation.responses[200].parse(await call("getCitation",{
+      ...knowledge,documentId:document.id,revisionId:citation.revisionId,chunkId:citation.chunkId
+    })).data,disclosed);
+  } finally { await ordinaryConnection.close(); }
+
   stage.name = "dedicated original PAT observation";
   await put("worker/fixture.pat-expired","fixture");
   const approval = approve("upstream-observation");
@@ -574,7 +594,8 @@ try {
   assert.equal(physical(),beforeRecovery);
   console.log(JSON.stringify({ topology:"mutual-tls",mongo:"authenticated-replica-set",observedHost:"verified",boot:"verified",provider:"mongodb-fixture",
     bootstrapDenials:Object.keys(denials).length,authenticatedDenials:4,protectedPatAdmission:"verified",agent:"verified",
-    signedSource:"verified",publishedCitation:"verified",stickyWithdrawal:"verified",keyWithdrawal:"verified",originalObservation:observed.result,
+    signedSource:"verified",publishedCitation:"verified",authenticatedSourceDowngrade:"denied",
+    stickyWithdrawal:"verified",keyWithdrawal:"verified",originalObservation:observed.result,
     canonicalAdmission:"verified",phaseInputOrdering:"verified",socketLock:"verified",channelRotation:"verified",
     restartRecovery:"verified",externalGitHubRequests:0 }));
 } catch (error) {

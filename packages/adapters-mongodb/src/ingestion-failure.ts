@@ -3,6 +3,7 @@ import type { PlatformWriteResult } from "@agentcontext/ports";
 import type { MongoInfrastructure } from "./connection";
 import { PersistenceError } from "./errors";
 import { KnowledgeRows,requireState,same } from "./knowledge-state";
+import { advanceGitHubWorkspaceContent, fenceGitHubOrganisation, gitHubWorkspaceContentRevision } from "./github-iam-fence";
 import { appendAudit } from "./records";
 import { fingerprint,type Attribution } from "./schema";
 
@@ -61,9 +62,15 @@ export function prepareFailure(stage: AdmittedStage,previous: IngestionJob,updat
         await appendAudit(tx,event);
         await rows.insert("knowledge_receipts",receipt);
         // Invalidate concurrent protected snapshots without consulting or renewing the initiating session.
-        const fence = await tx.collection("workspace_modes").updateOne({ ...scope,schemaVersion: 1,
-          dependencyRevision: { $lt: Number.MAX_SAFE_INTEGER } },{ $inc: { dependencyRevision: 1 } });
-        requireState(fence.modifiedCount === 1);
+        const content = await gitHubWorkspaceContentRevision(tx,scope);
+        if (content === undefined) {
+          const fence = await tx.collection("workspace_modes").updateOne({ ...scope,schemaVersion: 1,
+            dependencyRevision: { $lt: Number.MAX_SAFE_INTEGER } },{ $inc: { dependencyRevision: 1 } });
+          requireState(fence.modifiedCount === 1);
+        } else {
+          await fenceGitHubOrganisation(tx,scope.organisationId);
+          await advanceGitHubWorkspaceContent(tx,scope,content);
+        }
       });
       return "updated";
     } catch (error) {

@@ -1,5 +1,5 @@
 import { evaluateScopedPermission } from "@agentcontext/application";
-import { IamState,KnowledgeRequest,PersistenceError,fingerprint,sealGitHubSource,type MongoCredentialLifecycle,type MongoInfrastructure } from "@agentcontext/adapters-mongodb";
+import { IamState,KnowledgeRequest,PersistenceError,fingerprint,gitHubWorkspaceContentRevision,sealGitHubSource,type MongoCredentialLifecycle,type MongoInfrastructure } from "@agentcontext/adapters-mongodb";
 import { githubId,type GitHubConnection } from "@agentcontext/contracts/github-setup";
 import { githubPath,githubReadRef,githubRepositoryInventory,githubSnapshotLimits,githubSourceBatch,
   type GitHubReadResult } from "@agentcontext/contracts/github-reads";
@@ -51,7 +51,8 @@ export function githubSourceAccess(runtime: MongoInfrastructure,clock: Clock,ids
         if (!result.decision.allowed) return deny();
         validUntil = Math.min(validUntil,result.validUntil ?? Infinity);
       }
-      const request = new KnowledgeRequest(runtime,actor,clock,await state.revision(),mode.authorityRevision,mode.dependencyRevision,validUntil);
+      const request = new KnowledgeRequest(runtime,actor,clock,await state.revision(),mode.authorityRevision,mode.dependencyRevision,
+        validUntil,await gitHubWorkspaceContentRevision(tx,actor));
       return { request,row,repositoryId: repositoryId.data,configuration: row.value.configuration };
     },"snapshot",{ signal: budget.signal,remainingMS: budget.remainingMS })).catch((error:unknown) => {
       if (error instanceof PersistenceError && error.code === "not_found") return deny();
@@ -182,7 +183,7 @@ export function githubSourceAccess(runtime: MongoInfrastructure,clock: Clock,ids
         const active = await lifecycle.activeGitHub(actor,connectorId,repositoryId,configurationPin,rows.tx);
         if (!current || fingerprint(current.value) !== fingerprint(row.value) || fingerprint(active) !== fingerprint(original)) return deny();
         await sealGitHubSource(rows,request,{ sourceId,sourceRevision: row.revision,configurationDigest: fingerprint(configuration),
-          connectorId,repositoryId,ownerId,commitSha,versionId: original.reference.versionId },result,signer.sign);
+          connectorId,repositoryId,ownerId,commitSha,versionId: original.reference.versionId,connection,requestedRef: ref },result,signer.sign);
         assertDeployment?.();
       },transactionBudget));
       return result;

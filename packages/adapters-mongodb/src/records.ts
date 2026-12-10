@@ -1,18 +1,32 @@
 import type { TransactionContext } from "./transaction";
+import type { Document } from "mongodb";
 import type { AuditEvent, ResourceGroup } from "@agentcontext/domain";
 import { groupLimits } from "@agentcontext/domain";
 import type { AuditEventRepository, Clock } from "@agentcontext/ports";
 import type { MongoInfrastructure } from "./connection";
 import { classify, fail, safe } from "./errors";
+import { advanceGitHubWorkspaceContent, fenceGitHubOrganisation, githubAcceptanceDatabase, gitHubWorkspaceContentRevision } from "./github-iam-fence";
 import { attribution, decode, groupValue, id, parse, revision, scope, type Attribution, type Reviewed, type Row, type Scope } from "./schema";
 
 export const tenantOf = (a: Scope): Scope => parse(scope,{ organisationId: a.organisationId, workspaceId: a.workspaceId });
 export const actorOf = (a: Attribution): Attribution => parse(attribution,{ ...tenantOf(a), principalId: a.principalId, sessionId: a.sessionId });
 
+export async function lockWorkspaceMode(tx: TransactionContext,tenant: Scope,constraints: Document = {}) {
+  const scope = tenantOf(tenant);
+  const modes = tx.collection("workspace_modes");
+  const filter = { ...constraints,...scope,schemaVersion: 1,fence: { $lt: Number.MAX_SAFE_INTEGER } };
+  if (githubAcceptanceDatabase.test(tx.databaseName)) {
+    await fenceGitHubOrganisation(tx,scope.organisationId);
+    return modes.findOne(filter);
+  }
+  return modes.updateAndRead(filter,{ $inc: { fence: 1 } });
+}
+
 /** Call in the same transaction as IAM revocation, or as a change in the reviewed dependency set. */
 export async function advanceWorkspaceRevision(tx: TransactionContext, tenant: Scope,
   field: "authorityRevision" | "dependencyRevision", expected: number) {
   if (!revision.safeParse(expected + 1).success || !revision.safeParse(expected).success) fail("invalid_input");
+  if (githubAcceptanceDatabase.test(tx.databaseName)) await fenceGitHubOrganisation(tx,tenant.organisationId);
   const result = await tx.collection("workspace_modes").updateOne({ ...tenantOf(tenant),schemaVersion: 1,[field]: expected },
     { $inc: { [field]: 1 } });
   if (!result.modifiedCount) fail("conflict");
@@ -38,9 +52,7 @@ export class WriteBoundary {
     return this.runtime.transaction(intent,async tx => {
       if (!live()) fail("not_found");
       await proof.fence?.(tx);
-      const row = await tx.collection("workspace_modes").updateAndRead({
-        ...tenantOf(actor), schemaVersion: 1, status: "active", authorityRevision: proof.revision, fence: { $lt: Number.MAX_SAFE_INTEGER }
-      },{ $inc: { fence: 1 } });
+      const row = await lockWorkspaceMode(tx,actor,{ status: "active",authorityRevision: proof.revision });
       if (!row) fail("not_found");
       const result = await body(tx,decode("workspace_modes",row),proof.organisationRevision);
       if (!live()) fail("not_found");
@@ -96,7 +108,9 @@ export class MongoResourceGroups {
     try {
       return await this.boundary.authorized(actor,"group-write",group.id,async (tx,w) => {
         await replaceGroup(tx,group);
-        await advanceWorkspaceRevision(tx,w,"dependencyRevision",w.dependencyRevision);
+        const content = await gitHubWorkspaceContentRevision(tx,w);
+        if (content === undefined) await advanceWorkspaceRevision(tx,w,"dependencyRevision",w.dependencyRevision);
+        else await advanceGitHubWorkspaceContent(tx,w,content);
         await appendAudit(tx,event);
         return true;
       },group);

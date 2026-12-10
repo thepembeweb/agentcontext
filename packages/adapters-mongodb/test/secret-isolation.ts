@@ -12,6 +12,9 @@ import { configureVault,mongoAdministration,mongoInspection,mongoResolution,mong
 import { MongoInfrastructure } from "../src/connection";
 import { awsAcceptanceRoles, secretRoles } from "../src/secret-roles";
 import { githubAcceptanceRoles,verifyGitHubAcceptanceDatabaseRoles } from "../src/github-acceptance-roles";
+import { githubAcceptanceFenceRecords,githubIamFenceCollection } from "../src/github-iam-fence";
+import { IamState } from "../src/iam-state";
+import { runTransaction,type TransactionContext } from "../src/transaction";
 import { applyMigrations } from "../src/migrations";
 
 const image = "mongo:8.0.16", namespace = "ac-vault-"+randomUUID(),dbName = "synthetic";
@@ -203,6 +206,53 @@ try {
   await verifyGitHubAcceptanceDatabaseRoles(issuer,["github-acceptance-authentication"]);
   await assert.rejects(verifyGitHubAcceptanceDatabaseRoles(issuer,["github-acceptance-ordinary"]));
   const authScope = { canary: "github-acceptance-role-check" };
+  await github.collection("iam_organisations").insertOne(authScope);
+  const org = ordinaryGitHub.collection("iam_organisations");
+  assert.ok(await org.findOne(authScope));
+  await assert.rejects(org.updateOne(authScope,{ $set: { "connectorPolicy.allowIndependentConnectors": true } }),{ code: 13 });
+  await assert.rejects(org.replaceOne(authScope,{ modified: true }),{ code: 13 });
+  await assert.rejects(org.deleteOne(authScope),{ code: 13 });
+  assert.equal((await managedGitHub.collection("iam_organisations").updateOne(authScope,{ $set: { ownerWrite: true } })).modifiedCount,1);
+  await github.collection("workspace_modes").insertOne(authScope);
+  const modes = ordinaryGitHub.collection("workspace_modes");
+  assert.ok(await modes.findOne(authScope));
+  await assert.rejects(modes.updateOne(authScope,{ $set: { status: "active",mode: "independent",authorityRevision: 1 } }),{ code: 13 });
+  await assert.rejects(modes.replaceOne(authScope,{ modified: true }),{ code: 13 });
+  await assert.rejects(modes.deleteOne(authScope),{ code: 13 });
+  assert.equal((await managedGitHub.collection("workspace_modes").updateOne(authScope,{ $set: { status: "archived" } })).modifiedCount,1);
+  await assert.rejects(protectedGitHub.collection("workspace_modes").updateOne(authScope,{ $set: { status: "active" } }),{ code: 13 });
+  const approvals = ordinaryGitHub.collection("exec_approvals");
+  await assert.rejects(approvals.insertOne(authScope),{ code: 13 });
+  await assert.rejects(approvals.replaceOne(authScope,{ modified: true }),{ code: 13 });
+  await assert.rejects(approvals.deleteOne(authScope),{ code: 13 });
+  const organisationId = "github-fence-org";
+  const [lock] = githubAcceptanceFenceRecords(organisationId,[]);
+  assert.ok(lock);
+  await github.collection<typeof lock>(githubIamFenceCollection).insertOne(lock);
+  const timestamp = "2026-01-15T00:00:00.000Z";
+  await github.collection("iam_organisations").insertOne({
+    id:organisationId,singleton:"organisation",schemaVersion:1,revision:1,fence:1,
+    slug:"github-fence-org",name:"GitHub fence fixture",status:"active",createdAt:timestamp,updatedAt:timestamp,
+    connectorPolicy:{ allowIndependentConnectors:true },publicationPolicy:{ requireIndependentReview:false }
+  });
+  const transaction = <T>(db: typeof github,body: (tx: TransactionContext) => Promise<T>) =>
+    runTransaction(db.client,db,{ transactionMS:5000,operationMS:2000,retries:3 },"github-iam-fence-fixture",body,"snapshot",() => {});
+  await transaction(ordinaryGitHub,tx => new IamState(tx,organisationId).fence(1));
+  const admitted = Promise.withResolvers<void>(), changed = Promise.withResolvers<void>();
+  const stale = assert.rejects(transaction(protectedGitHub,async tx => {
+    const state = new IamState(tx,organisationId);
+    await state.revision();
+    admitted.resolve();
+    await changed.promise;
+    await state.fence(1);
+    assert.fail("A stale protected admission must never commit");
+  }),{ code: "conflict" });
+  try {
+    await Promise.race([admitted.promise,stale.then(() => assert.fail("Protected admission did not start"))]);
+    await transaction(managedGitHub,tx => new IamState(tx,organisationId).fence(1,true));
+  } finally { changed.resolve(); }
+  await stale;
+  await transaction(protectedGitHub,tx => new IamState(tx,organisationId).fence(2));
   await github.collection("secret_material").insertOne(authScope);
   await assert.rejects(ordinaryGitHub.collection("secret_material").findOne(authScope),{ code: 13 });
   assert.ok(await protectedGitHub.collection("secret_material").findOne(authScope));
