@@ -506,6 +506,18 @@ try {
   console.log(JSON.stringify({ event:"fixture-knowledge-verified",candidate,signedSource:true,
     publishedCitation:true,authenticatedSourceDowngrade:"denied" }));
 
+  stage.name = "permanent withdrawal of the observed activation";
+  const withdrawnEvidence = get("worker/activation.json");
+  const managementStatus = "/api/v1/github-setups/"+knowledgeConnector+knowledgeQuery;
+  assert.equal((await browser(managementStatus,undefined,headers)).status,200);
+  const beforeWithdrawal = physical();
+  docker("exec",box,"rm","--","/fixture/worker/activation.json");
+  await eventually(async()=>assert.equal((await browser(managementStatus,undefined,headers)).status,404),
+    "Removing activation evidence did not withdraw the phase");
+  await put("worker/activation.json",withdrawnEvidence);
+  assert.equal((await browser(managementStatus,undefined,headers)).status,404);
+  assert.equal(physical(),beforeWithdrawal);
+
   await activate("agent-execution");
   stage.name = "protected Agent Builder and execution";
   const agent = { id:fixed.agentWorkspaceId };
@@ -544,17 +556,6 @@ try {
   const trace = apiContract.readExecutionTrace.responses[200].parse(await call("readExecutionTrace",{ ...agent,executionId:run.id })).data;
   assert.equal(trace.retainedCounts.invocations,4);
   const original = log("github-observation-baseline").original;
-  stage.name = "permanent withdrawal of the observed activation";
-  const withdrawnEvidence = get("worker/activation.json");
-  const managementStatus = "/api/v1/github-setups/"+agentConnector+query;
-  assert.equal((await browser(managementStatus,undefined,headers)).status,200);
-  const beforeWithdrawal = physical();
-  docker("exec",box,"rm","--","/fixture/worker/activation.json");
-  await eventually(async()=>assert.equal((await browser(managementStatus,undefined,headers)).status,404),
-    "Removing activation evidence did not withdraw the phase");
-  await put("worker/activation.json",withdrawnEvidence);
-  assert.equal((await browser(managementStatus,undefined,headers)).status,404);
-  assert.equal(physical(),beforeWithdrawal);
 
   stage.name = "dedicated original PAT observation";
   await put("worker/fixture.pat-expired","fixture");
