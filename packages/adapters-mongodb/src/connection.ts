@@ -4,6 +4,8 @@ import { z } from "zod";
 import { fail, safe } from "./errors";
 
 export type { Diagnostic } from "./transaction";
+export const atlassianBrowserFixtureMongoPort = 27173;
+export const atlassianBrowserFixtureMongoApp = "ac-atlassian-browser-fixture";
 
 const setting = (min: number, max: number) => z.union([z.number(),z.string().regex(/^\d+$/u)])
   .pipe(z.coerce.number().int().min(min).max(max));
@@ -55,14 +57,18 @@ export class MongoInfrastructure {
   }
 
   isCredentialFixture() {
-    return this.config.environment === "test" &&
-      this.config.uri === "mongodb://127.0.0.1:27171/?replicaSet=acrs&directConnection=true" &&
-      /^ac_m611a_test_[a-z0-9_]+$/u.test(this.db.databaseName);
+    if (this.config.environment !== "test") return false;
+    if (this.config.uri === "mongodb://127.0.0.1:27171/?replicaSet=acrs&directConnection=true") {
+      return /^ac_m611a_test_[a-z0-9_]+$/u.test(this.db.databaseName);
+    }
+    return this.config.appName === atlassianBrowserFixtureMongoApp &&
+      this.config.uri === `mongodb://127.0.0.1:${atlassianBrowserFixtureMongoPort}/?replicaSet=acrs&directConnection=true` &&
+      /^ac_m611a_test_[a-f0-9]{32}$/u.test(this.db.databaseName);
   }
 
   /** Operational fixtures share the same disposable replica, including its grant registry database. */
   sharesCredentialFixture(other: MongoInfrastructure) {
-    return this.isCredentialFixture() && other.isCredentialFixture();
+    return this.config.uri === other.config.uri && this.isCredentialFixture() && other.isCredentialFixture();
   }
 
   private track<T>(work: Promise<T>) {

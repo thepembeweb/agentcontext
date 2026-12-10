@@ -14,8 +14,8 @@ const outcomes = {
   "operator-review-required": "Operator review required"
 } as const;
 
-export default function AtlassianJiraTask({ enrollments, pending, operate }: {
-  enrollments: AtlassianSetupStatus[]; pending: boolean; operate: Operate;
+export default function AtlassianJiraTask({ available, enrollments, pending, operate }: {
+  available: boolean; enrollments: AtlassianSetupStatus[]; pending: boolean; operate: Operate;
 }) {
   const [enrollmentId, select] = useState("");
   const [summary, setSummary] = useState("");
@@ -37,6 +37,7 @@ export default function AtlassianJiraTask({ enrollments, pending, operate }: {
     if (inspected) setResult(inspected);
   }
 
+  if (!available) return null;
   return <section className="card stack" aria-label="Governed Jira Task">
     <h3>Governed Jira Task</h3>
     {enrollment && <form className="stack" onSubmit={async event => {

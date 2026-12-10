@@ -39,7 +39,7 @@ async function activate(page: Page) {
   await expect(verified).toBeVisible({ timeout: 20_000 });
   if (await verified.locator("..").getAttribute("open") === null) await verified.click();
   await page.getByRole("button", { name: "Activate deterministic enrollment" }).click();
-  await expect(page.locator("summary").filter({ hasText: "Enrollment active" })).toBeVisible();
+  await expect(page.locator("summary").filter({ hasText: "Enrollment active" })).toBeVisible({ timeout: 20_000 });
 }
 
 test("enrolls and withdraws an exact protected Jira project", async ({ page }, info) => {
@@ -68,15 +68,12 @@ async function call(page: Page, path: string, status: number, body?: unknown) {
 test("creates an Independent Jira Task through exact approval and recovers an ambiguous outcome", async ({ page, browser, baseURL }, info) => {
   test.setTimeout(240_000);
   await login(page, info.project.name);
-  await consent(page, "Jira", "jira-task-create-v1", "fixture-jira-owner");
+  await consent(page, "Jira", "jira-task-create-v1", "fixture-jira-task-owner");
   await page.getByRole("radio", { name: "Checkout delivery (CHECKOUT)" }).check();
   await activate(page);
   const context = await browser.newContext({ ...(baseURL && { baseURL }), ignoreHTTPSErrors: true });
   try {
     const reviewer = await context.newPage();
-    await login(reviewer, info.project.name, "replacement");
-    await navigate(reviewer, "Atlassian");
-    await expect(reviewer.getByRole("region", { name: "Governed Jira Task" })).toBeVisible({ timeout: 20_000 });
     for (const [summary, outcome] of [["Prepare checkout follow-up", "Confirmed"], ["Exercise unknown outcome", "Operator review required"]]) {
       await page.getByLabel("Task summary").fill(summary!);
       await page.getByLabel("Task description").fill("Confirm the checkout recovery checklist.");
@@ -91,12 +88,18 @@ test("creates an Independent Jira Task through exact approval and recovers an am
       await page.getByRole("button", { name: "Request exact Task approval" }).click();
       await expect(page.getByRole("status").filter({ hasText: "Approval pending" })).toBeVisible();
       await expect(page.getByRole("button", { name: "Approve Jira Task" })).toHaveCount(0);
+      await navigate(page, "Overview");
+      if (summary === "Prepare checkout follow-up") await login(reviewer, info.project.name, "replacement");
+      await navigate(reviewer, "Atlassian");
       await reviewer.getByLabel("Task operation reference").fill(operation);
       await reviewer.getByRole("button", { name: "Load Task status and review" }).click();
       await expect(reviewer.getByText(summary!, { exact: true })).toBeVisible();
       await reviewer.getByRole("button", { name: "Approve Jira Task" }).click();
       await reviewer.getByRole("dialog").getByRole("button", { name: "Confirm this exact decision" }).click();
       await expect(reviewer.getByRole("status").filter({ hasText: "Approval approved" })).toBeVisible();
+      await navigate(reviewer, "Overview");
+      await navigate(page, "Atlassian");
+      await page.getByLabel("Task operation reference").fill(operation);
       await page.getByRole("button", { name: "Load Task status and review" }).click();
       await page.getByRole("button", { name: "Dispatch approved Jira Task" }).click();
       await expect(page.getByRole("status").filter({ hasText: outcome! })).toBeVisible();

@@ -150,9 +150,6 @@ export default function AtlassianManagement({ client, workspace, returned, consu
         {after !== undefined && <button className="secondary" onClick={() => setAfter(undefined)}>First enrollments</button>}
         {page.next !== null && <button className="secondary" onClick={() => setAfter(page.next ?? undefined)}>More enrollments</button>}
       </div>}
-      {page.jiraTasksAvailable && workspace.type === "agent" && <AtlassianJiraTask pending={pending} operate={perform}
-        enrollments={page.setups.filter(setup => setup.profile === jiraTaskCreationOAuthProfile &&
-          setup.progress === "operational" && setup.management === "available")} />}
       {workspace.type === "knowledge" && confluence.some(setup => setup.progress === "operational" && setup.management === "available") &&
         <section className="card stack" aria-label="Confluence Knowledge Sources">
           <h3>Confluence Knowledge Sources</h3>
@@ -183,6 +180,10 @@ export default function AtlassianManagement({ client, workspace, returned, consu
         <button disabled={pending}>Start {productNames[atlassianProductForProfile(chosen)]} setup</button>
       </form>}
     </>}
+    {workspace.type === "agent" && (page?.jiraTasksAvailable ?? current.lastValue?.jiraTasksAvailable) &&
+      <AtlassianJiraTask available={page?.jiraTasksAvailable === true} pending={pending} operate={perform}
+        enrollments={page?.setups.filter(setup => setup.profile === jiraTaskCreationOAuthProfile &&
+          setup.progress === "operational" && setup.management === "available") ?? []} />}
     <div className="card stack">
       <h3>Knowledge and governance</h3>
       {workspace.type === "knowledge" ? <div className="actions">

@@ -178,23 +178,6 @@ try {
       syntheticConfluenceReviewEntitlements: reviewEntitlements } });
   const ordinaryOrigin = await ordinary.app.listen({ host: "127.0.0.1", port: 0 });
   const tls = { key: await readFile(keyFile), cert: await readFile(certFile), minVersion: "TLSv1.2" as const };
-  // The browser journeys validate application flows. The worker suites test concurrent authority changes.
-  let pending = Promise.resolve();
-  function applicationRequest(request: IncomingMessage, reply: ServerResponse, run: () => void) {
-    pending = pending.then(() => new Promise<void>(resolve => {
-      if (request.aborted || reply.destroyed) { resolve(); return; }
-      const timer = setTimeout(() => reply.destroy(), 30_000);
-      const release = () => {
-        clearTimeout(timer);
-        reply.off("finish", release);
-        reply.off("close", release);
-        resolve();
-      };
-      reply.once("finish", release);
-      reply.once("close", release);
-      try { run(); } catch { reply.writeHead(500).end(); }
-    }));
-  }
   const facade = createServer(tls, (request, reply) => {
     const raw = request.url;
     if (request.headers.host !== new URL(origin).host || !raw?.startsWith("/") || raw.startsWith("//") || raw.includes("\\")) {
@@ -205,7 +188,7 @@ try {
     if (path === "/__atlassian-browser/ready" && request.method === "GET") {
       reply.writeHead(200, { "cache-control": "no-store" }).end("ready");
     } else if (matchesAtlassianManagementPath(path) || path === callbackPath || path === atlassianFixtureConsentPath) {
-      applicationRequest(request, reply, () => handle(request, reply));
+      handle(request, reply);
     } else if (request.method === "GET" && /^\/api\/v1\/workspaces\/[^/]+\/(notifications|agents)$/u.test(path)) {
       // Agent catalogue and notification backends are absent from this fixture.
       reply.writeHead(404, { "content-type": "application/json", "cache-control": "no-store" })
@@ -213,7 +196,7 @@ try {
     } else if (path.startsWith("/api/v1/")) {
       const upstream = new URL(raw, ordinaryOrigin);
       if (upstream.origin !== ordinaryOrigin) { reply.writeHead(404).end(); return; }
-      applicationRequest(request, reply, () => forward(upstream, request, reply));
+      forward(upstream, request, reply);
     } else {
       const upstream = new URL("http://127.0.0.1:" + vitePort);
       upstream.pathname = path;

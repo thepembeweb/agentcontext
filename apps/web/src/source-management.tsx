@@ -47,7 +47,8 @@ export function SourceManagementPanel({ client, workspace, userId, preferredEnro
       return current;
     }, refetchInterval: 1000, refetchIntervalInBackground: true
   });
-  const connectors = useCurrentConnectorRead(["sources", id, "connectors", userId], enabled && !blocked, () => client.listConnectors(id));
+  const connectors = useCurrentConnectorRead(["source-connector-disclosure", id, userId, blocked ? "cleared" : "active"],
+    enabled && !blocked && !!currentWorkspace.data && !currentWorkspace.error, () => client.listConnectors(id));
   const sources = useQuery({ queryKey: ["sources", id, "list"], enabled: enabled && !blocked,
     queryFn: () => client.listSources(id), refetchInterval: 1000, refetchIntervalInBackground: true });
   const collections = useQuery({ queryKey: ["sources", id, "collections"], enabled: enabled && !blocked,

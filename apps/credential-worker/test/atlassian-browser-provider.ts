@@ -73,7 +73,9 @@ export function createAtlassianBrowserProvider(redirectUri: string): AtlassianSe
     if (canWrite && route === metadata + "/10001") return Response.json({ startAt: 0, maxResults: 50, total: 4, isLast: true,
       fields: Object.entries({ project: "project", issuetype: "issuetype", summary: "string", description: "string" }).map(([fieldId, type]) =>
         ({ fieldId, required: true, schema: { system: fieldId, type }, operations: ["set"] })) });
-    if (route === jira + "/myself") return Response.json({ accountId: "fixture-jira-owner", active: true });
+    if (route === jira + "/myself") {
+      return Response.json({ accountId: canWrite ? "fixture-jira-task-owner" : "fixture-jira-owner", active: true });
+    }
     if (route === jira + "/project/search") {
       return Response.json({ startAt: 0, maxResults: 50, isLast: true, values: [browserProject] });
     }
