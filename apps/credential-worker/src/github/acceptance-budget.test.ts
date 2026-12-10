@@ -193,7 +193,7 @@ function attestation(grant = approved(), deploymentManifest = manifest, origin =
   const evidence = { version: 2,deploymentDigest: describeGitHubDeployment(deploymentManifest).digest,bootNonce: origin.nonce,
     approvalId: grant.approvalId,phase: grant.phase,runId: grant.runId,bootStartedAt: origin.startedAt,
     observedAt: clock.now().getTime(),expiresAt: clock.now().getTime()+1000,prestartDigest: origin.prestartDigest,
-    host: { mode:"isolated-fixture",ordinary:observe(deploymentManifest.ordinary,"1"),
+    host: { mode:"isolated-fixture",candidate:deploymentManifest.candidate,ordinary:observe(deploymentManifest.ordinary,"1"),
       protectedWorker:observe(deploymentManifest.protectedWorker,"2"),edge:observe(deploymentManifest.edge,"3"),
       networkPolicyDigest:deploymentManifest.networkPolicyDigest },selectedProviderDigest: providerDigest,active,
     authenticated: { bootNonce:origin.nonce,digest:authenticatedDigest,authenticated:{
@@ -241,6 +241,7 @@ it("rejects missing, fixture-only and independently signed mismatched host evide
   expect(() => verifyGitHubActivation({ ...good,evidence:{ ...evidence,host:undefined } })).toThrow();
   for (const host of [
     { ...evidence.host,networkPolicyDigest:"4".repeat(64) },
+    { ...evidence.host,candidate:"4".repeat(40) },
     { ...evidence.host,ordinary:{ ...evidence.host.ordinary,image:"sha256:"+"4".repeat(64) } },
     { ...evidence.host,protectedWorker:{ ...evidence.host.protectedWorker,mounts:"6".repeat(64) } }
   ]) expect(() => verifyGitHubActivation({ ...good,evidence:signed(host) })).toThrow("Observed GitHub host");

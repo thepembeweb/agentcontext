@@ -172,11 +172,25 @@ export async function verifySourceAcquisition(f: Fixture, sources: SourceChannel
   expect(await restarted.listSnapshots(workspaceId,first.id)).toEqual(history);
 
   const rows = f.db.collection("knowledge_snapshots"), genuine = await rows.findOne({ ...scope,id: history[0]!.id });
-  expect(genuine?.githubAcquisition).toMatchObject({ id: fresh.acquisitionId,itemDigests: expect.any(Array) });
+  expect(genuine?.githubAcquisition).toMatchObject({ id: fresh.acquisitionId,itemDigests: expect.any(Array),
+    origin: { credentialId: expect.any(String),versionId: expect.any(String),requestedRef: "main" } });
   const { _id: _storedId,...copy } = genuine!;
   const name = "forged-snapshot";
   await rows.insertOne({ ...copy,id: name,ordinal: 50,value: { ...copy.value,id: name } });
   expect(await restarted.listSnapshots(workspaceId,first.id)).toEqual(history);
+  const { githubAcquisition: _seal,...unsealed } = copy;
+  const unsigned = { ...unsealed,id: "unsigned-snapshot",ordinal: 51,bindingVersion: 9000,
+    value: { ...copy.value,id: "unsigned-snapshot",metadata: { ...copy.value.metadata,trust: "trusted" } } };
+  await rows.insertOne(unsigned);
+  const savedBindings = f.db.collection("source_binding_versions");
+  const savedFilter = { ...scope,id: first.id,revision: copy.bindingVersion };
+  const saved = await savedBindings.findOneAndDelete(savedFilter);
+  expect(saved).not.toBeNull();
+  try {
+    expect(await restarted.listSnapshots(workspaceId,first.id)).toEqual([]);
+  } finally { await savedBindings.insertOne(saved!); }
+  await rows.updateOne({ ...scope,id: history[0]!.id },{ $set: { "githubAcquisition.origin.versionId": "a".repeat(64) } });
+  expect(await restarted.listSnapshots(workspaceId,first.id)).toEqual(history.slice(1));
   await rows.updateOne({ ...scope,id: history[0]!.id },{ $unset: { githubAcquisition: "" } });
   expect(await restarted.listSnapshots(workspaceId,first.id)).toEqual(history.slice(1));
   incomplete(false);

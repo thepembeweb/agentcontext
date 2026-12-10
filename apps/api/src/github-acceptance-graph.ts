@@ -1,6 +1,6 @@
 import { AuditService,ConnectorGovernance,PlatformInvalidInputError } from "@agentcontext/application";
 import { ProtectedToolGateway,ToolRegistry,disclosedTraceEvents } from "@agentcontext/application/execution";
-import { IamPlatform,IamState,MongoAuditEvents,MongoExecutionStore,PersistenceError,type Attribution,type MongoInfrastructure } from "@agentcontext/adapters-mongodb";
+import { githubDisclosureBasis,IamPlatform,IamState,MongoAuditEvents,MongoExecutionStore,PersistenceError,type Attribution,type MongoInfrastructure } from "@agentcontext/adapters-mongodb";
 import { ToolDefinitionDto } from "@agentcontext/contracts/agent-composition";
 import { CheckpointJsonDto,ToolArgumentsDto } from "@agentcontext/contracts/execution";
 import { TraceEventDto } from "@agentcontext/contracts";
@@ -177,15 +177,17 @@ export async function openGitHubAcceptanceGraph(runtime: MongoInfrastructure,act
     });
   }
   return { ...host,repositoryTrace,repositoryResult: (executionId: string) => host.store.withDisclosure(executionId,"result","result","repository",
-    async ({ tx,scope,row }) => {
+    async unit => {
+      const { tx,scope,row } = unit;
       if (row.value.status !== "succeeded" || !isGitHubRepositoryInvestigation(row.value.compositionSnapshot)) return unavailable();
       const state = new IamState(tx,scope.organisationId);
       const content = await state.one("exec_content",{ ...scope,kind: "result",epoch: row.epoch });
       const result = GitHubRepositoryInvestigation.safeParse(content?.value);
-      const reads = await state.bounded("exec_invocations",{ ...scope,"value.tool.id": "github.repository.file.read","value.status": "succeeded" },2);
+      const { dependencies } = await githubDisclosureBasis(unit,"result");
+      const reads = dependencies.filter(({ tool }) => tool.id === "github.repository.file.read");
       if (!result.success || result.data.executionId !== executionId || result.data.synthetic !== (options.observations === "fixture") ||
           reads.length !== 1 || !reads[0]) return unavailable();
-      const evidence = await state.one("exec_evidence",{ ...scope,invocationId: reads[0].value.invocationId });
+      const evidence = await state.one("exec_evidence",{ ...scope,invocationId: reads[0].invocationId,attemptId: reads[0].receipt.attemptId });
       const file = githubReadCatalogue["github.repository.file.read"].result.safeParse(evidence?.value);
       if (!evidence?.githubSeal || !file.success || file.data.repositoryId !== repositoryId ||
         result.data.repositoryId !== file.data.repositoryId || result.data.fullName !== file.data.fullName ||

@@ -19,8 +19,8 @@ export async function githubDisclosureBasis(u: ExecutionUnit,kind: GitHubDisclos
   const { row,scope,tx } = u;
   const limit = row.value.effectiveLimits.maxToolInvocations;
   if (!usesProtectedGitHub(row.value) || row.logicalTools > limit) fail("not_found");
-  const documents = await tx.collection("exec_invocations").page(scope,{ "value.invocationId": 1 },limit+1,"logical_invocation");
   const retained = await tx.collection("exec_evidence").page(scope,{ ref: 1 },limit+1,"protected_tool_reference");
+  const documents = await tx.collection("exec_invocations").page(scope,{ "value.invocationId": 1 },limit+1,"logical_invocation");
   if (documents.length !== row.logicalTools || retained.length > limit) fail("not_found");
   const invocations = new Map(documents.map(doc => {
     const entry = decode("exec_invocations",doc);
@@ -29,19 +29,25 @@ export async function githubDisclosureBasis(u: ExecutionUnit,kind: GitHubDisclos
   const expected = new Set([...invocations.values()].filter(({ value }) => value.status === "succeeded" &&
     protectedGitHubRead(value.tool)).map(({ value }) => value.invocationId));
 
-  // Persisted protected publications determine dependencies. Invocation status corroborates the set.
+  // Retained publications own the dependency set. A successful invocation can also reveal missing evidence.
   const dependencies = [];
+  const seen = new Set<string>();
   for (const raw of retained) {
     const evidence = decode("exec_evidence",raw), entry = invocations.get(evidence.invocationId);
     const invocation = entry?.value;
-    if (!entry || !invocation || invocation.status !== "succeeded" || evidence.argumentHash !== invocation.argumentsHash ||
+    if (!entry || !invocation || evidence.argumentHash !== invocation.argumentsHash ||
       evidence.ref !== "tool:"+evidence.attemptId) fail("not_found");
     const protectedRead = protectedGitHubRead(invocation.tool);
     if (protectedRead !== Boolean(evidence.githubSeal)) fail("not_found");
-    if (!protectedRead) continue;
-    if (!expected.delete(evidence.invocationId)) fail("not_found");
-    const [stored] = await tx.collection("exec_attempts").page({ ...scope,"value.invocationId": invocation.invocationId },
-      { "value.ordinal": -1 },1,"invocation_attempt");
+    if (!protectedRead) {
+      if (invocation.status !== "succeeded") fail("not_found");
+      continue;
+    }
+    if (seen.has(evidence.invocationId)) fail("not_found");
+    seen.add(evidence.invocationId);
+    expected.delete(evidence.invocationId);
+    const stored = await tx.collection("exec_attempts").findOne({ ...scope,"value.invocationId": evidence.invocationId,
+      "value.attemptId": evidence.attemptId });
     if (!stored) fail("not_found");
     const attempt = decode("exec_attempts",stored);
     const receipt = attempt.value;
@@ -51,7 +57,7 @@ export async function githubDisclosureBasis(u: ExecutionUnit,kind: GitHubDisclos
       "value.status": "consumed" });
     const accepted = approval && decode("exec_approvals",approval).value;
     if (accepted && (!accepted.consumption || !sameToolAttemptReceipt(accepted.consumption.receipt,receipt))) fail("not_found");
-    dependencies.push({ invocationId: invocation.invocationId,receipt,
+    dependencies.push({ invocationId: invocation.invocationId,tool: invocation.tool,receipt,
       stamp: fingerprint([entry,attempt,accepted,evidence]) });
   }
   if (expected.size) fail("not_found");
