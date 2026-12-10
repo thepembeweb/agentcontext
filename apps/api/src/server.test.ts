@@ -1118,7 +1118,7 @@ for (const mode of ["mock", "simulated"] as const) {
       ] satisfies Operation[];
       expect(coverage.sort()).toEqual(Object.keys(apiContract).sort());
       await check("getRepositoryInvestigation", 401);
-      await check("getProtectedPublicationProjection", 401, { params: { id: "workspace-checkout", reviewId: "none" } });
+      await check("getProtectedPublicationProjection", 401, { id: "workspace-checkout", reviewId: "none" });
       const health = await check("health", 200);
       expect(health).toMatchObject({ status: "ok", mode });
       expect(health).not.toHaveProperty("qa");
