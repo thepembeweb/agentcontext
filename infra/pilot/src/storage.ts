@@ -26,6 +26,7 @@ export class PilotArtifacts extends Construct {
     const metadata = new iam.PolicyStatement({
       actions: ["s3:GetBucketPublicAccessBlock", "s3:GetBucketVersioning"], resources: [this.bucket.bucketArn]
     });
+    // The adapter addresses the current object at a digest-bound key. Only cleanup supplies an S3 VersionId.
     const read = new iam.PolicyStatement({ actions: ["s3:GetObject"], resources: [objectArn] });
     const put = new iam.PolicyStatement({ actions: ["s3:PutObject"], resources: [objectArn] });
     const remove = new iam.PolicyStatement({ actions: ["s3:DeleteObjectVersion"], resources: [objectArn] });

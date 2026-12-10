@@ -25,7 +25,7 @@ export class PilotStack extends Stack {
     const approval = config.approval;
     const gate = new CfnParameter(this, "DeploymentApproval", {
       type: "String", default: "review-only",
-      allowedValues: approval.mode === "approved" ? ["review-only", "owner-approved"] : ["review-only"],
+      allowedValues: ["review-only"],
       description: "Requires recorded owner approval. The offline review template can never deploy."
     });
     new CfnRule(this, "RequireOwnerApproval").addAssertion(

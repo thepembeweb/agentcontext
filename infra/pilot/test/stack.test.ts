@@ -111,11 +111,33 @@ test("artifact objects are private and retained; IAM permits only the adapter ke
       LifecycleConfiguration: { Rules: [{ AbortIncompleteMultipartUpload: { DaysAfterInitiation: 7 }, Status: "Enabled" }] }
     })
   });
+  const buckets = Object.keys(template.findResources("AWS::S3::Bucket"));
+  const bucketArn = { "Fn::GetAtt": [buckets[0], "Arn"] };
+  const keyScope = { "Fn::Join": ["", [bucketArn, `/${raw.deployment}/artifacts/${raw.artifactScopeHash}/*`]] };
+  const expected = (Action: string | string[], Resource: object) => ({ Action, Resource, Effect: "Allow" });
+  const metadata = expected(["s3:GetBucketPublicAccessBlock", "s3:GetBucketVersioning"], bucketArn);
+  const get = expected("s3:GetObject", keyScope);
+  const put = expected("s3:PutObject", keyScope);
+  const removeVersion = expected("s3:DeleteObjectVersion", keyScope);
+  const list = expected("s3:ListBucket", bucketArn);
   const managed = template.findResources("AWS::IAM::ManagedPolicy");
-  const publish = Object.entries(managed).find(([id]) => id.startsWith("ArtifactsPublish"))?.[1].Properties.PolicyDocument.Statement;
-  assert.ok(publish);
-  assert.match(JSON.stringify(publish), new RegExp(`review-example/artifacts/${raw.artifactScopeHash}/\\*`, "u"));
-  assert.doesNotMatch(JSON.stringify(publish), /s3:\*|ListBucket|DeleteObject/u);
+  for (const [role, statements] of Object.entries({
+    Publish: [metadata, get, put],
+    Read: [metadata, get],
+    Cleanup: [metadata, get, removeVersion, list]
+  })) {
+    const policy = Object.entries(managed).find(([id]) => id.startsWith("Artifacts" + role))?.[1];
+    assert.deepEqual(policy?.Properties.PolicyDocument.Statement, statements);
+  }
+  const gateway = Object.values(template.findResources("AWS::EC2::VPCEndpoint"))
+    .find(endpoint => endpoint.Properties.VpcEndpointType === "Gateway");
+  assert.ok(gateway);
+  const viaGateway = (statement: object) => ({ ...statement, Principal: { AWS: "*" } });
+  const ecr = expected("s3:GetObject", { "Fn::Join": ["", [
+    "arn:", { Ref: "AWS::Partition" }, `:s3:::prod-${raw.region}-starport-layer-bucket/*`
+  ]] });
+  assert.deepEqual(gateway.Properties.PolicyDocument.Statement,
+    [metadata, get, put, removeVersion, list, ecr].map(viaGateway));
   const artifactPolicy = Object.values(template.findResources("AWS::S3::BucketPolicy"))[0];
   assert.equal(artifactPolicy?.DeletionPolicy, "Retain");
   assert.match(JSON.stringify(artifactPolicy), /aws:SecureTransport/u);
@@ -135,12 +157,14 @@ test("MongoDB and Secrets Manager variants have separate grants and a gated budg
   const provider = { kind: "aws-secrets-manager", namespace: "internal", tenantHex: "abcd",
     kmsKeyArn: `arn:aws:kms:${raw.region}:${raw.account}:key/00000000-0000-4000-8000-000000000000` };
   const approval = { mode: "approved", reference: "change-004", approvedBy: "Owner", cleanupOwner: "Operator",
-    deploymentRoleArn: `arn:aws:iam::${raw.account}:role/ApprovedDeploy`, endsOn: "2027-01-10",
+    deploymentRoleArn: `arn:aws:iam::${raw.account}:role/ApprovedDeploy`, deploymentOperator: "PilotOperator",
+    startsOn: "2026-12-10", endsOn: "2027-01-10",
     estimatedMonthlyUsd: 75, approvedMonthlyUsd: 100, estimatedInitialUsd: 0, approvedInitialUsd: 10,
     alertEmails: ["owner@example.invalid"] };
   const aws = synth({ ...raw, provider, approval });
   aws.hasOutput("SelectedSecretProvider", { Value: "aws-secrets-manager" });
-  assert.deepEqual(aws.toJSON().Parameters.DeploymentApproval.AllowedValues, ["review-only", "owner-approved"]);
+  assert.deepEqual(aws.toJSON().Parameters.DeploymentApproval.AllowedValues, ["review-only"]);
+  for (const variant of [mongo, aws]) variant.resourceCountIs("AWS::SecretsManager::Secret", 0);
   aws.hasResourceProperties("AWS::Budgets::Budget", {
     Budget: Match.objectLike({ BudgetLimit: { Amount: 100, Unit: "USD" }, TimeUnit: "MONTHLY" })
   });

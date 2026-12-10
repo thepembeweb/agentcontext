@@ -91,8 +91,9 @@ const schema = z.object({
     z.object({ mode: z.literal("review") }).strict(),
     z.object({
       mode: z.literal("approved"), reference: label, approvedBy: label, cleanupOwner: label,
+      deploymentOperator: z.string().regex(/^[A-Za-z0-9_+=,.@-]{2,64}$/u),
       deploymentRoleArn: z.string().regex(/^arn:aws:iam::\d{12}:role\/[a-zA-Z0-9/+=,.@_-]+$/u),
-      endsOn: z.string().date(), approvedMonthlyUsd: z.number().positive().finite(),
+      startsOn: z.string().date(), endsOn: z.string().date(), approvedMonthlyUsd: z.number().positive().finite(),
       estimatedMonthlyUsd: z.number().positive().finite(), estimatedInitialUsd: z.number().nonnegative().finite(),
       approvedInitialUsd: z.number().nonnegative().finite(),
       alertEmails: z.array(z.string().email().max(254)).max(5).default([])
@@ -152,11 +153,20 @@ function documentIssues(config: z.output<typeof schema>, ctx: z.RefinementCtx, n
     if (approval.estimatedMonthlyUsd > approval.approvedMonthlyUsd || approval.estimatedInitialUsd > approval.approvedInitialUsd) {
       issue("approval", "Estimates exceed owner-approved spending");
     }
-    if (approval.endsOn < now.toISOString().slice(0, 10)) issue("approval.endsOn", "Owner approval has expired");
+    const today = now.toISOString().slice(0, 10);
+    if (approval.startsOn > today || approval.startsOn > approval.endsOn) {
+      issue("approval.startsOn", "Owner approval is not yet valid");
+    }
+    if (approval.endsOn < today) issue("approval.endsOn", "Owner approval has expired");
   }
 }
 
 export type PilotConfig = z.output<typeof schema>;
+export function bootstrapReferences(config: PilotConfig) {
+  const database = roles.map(role => config.mongo.identities[role]);
+  return config.provider.kind === "mongodb" ? [...database, ...config.provider.keys, config.provider.receiptKey] : database;
+}
+
 export function bootstrapPrefix(config: Pick<PilotConfig, "environment" | "deployment">) {
   return `agentcontext-pilot/${config.environment}/${config.deployment}/bootstrap/`;
 }

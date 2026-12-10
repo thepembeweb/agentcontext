@@ -1,19 +1,37 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync } from "node:fs";
-import { parsePilotConfig, roles } from "./config";
+import { readFileSync, writeFileSync } from "node:fs";
+import { approvalRecord, authorizeDeployment, canonicalJson, currentCandidate } from "./approval";
+import { bootstrapReferences, roles } from "./config";
 
 function requireCheck(passed: boolean, name: string): asserts passed {
   if (!passed) throw new Error(`Pilot preflight failed: ${name}`);
 }
 
 function main() {
-  const path = process.argv[2];
-  if (!path) throw new Error("Specify the owner-approved configuration file");
-  let raw: unknown;
-  try { raw = JSON.parse(readFileSync(path, "utf8")); } catch { throw new Error("Could not read the pilot JSON configuration"); }
-  const config = parsePilotConfig(raw);
+  const [mode, configPath, proposalPath, recordPath, signaturePath, ownerKeyPath, outputPath, ...extra] = process.argv.slice(2);
+  if (!configPath || !proposalPath || !recordPath || extra.length ||
+      (mode === "proposal" ? signaturePath !== undefined :
+        mode !== "authorize" || !signaturePath || !ownerKeyPath || !outputPath)) {
+    throw new Error("Use proposal CONFIG LOCKED_TEMPLATE RECORD or authorize CONFIG LOCKED_TEMPLATE RECORD SIGNATURE TRUSTED_PUBLIC_KEY OUTPUT");
+  }
+  const readJson = (path: string): unknown => JSON.parse(readFileSync(path, "utf8").replace(/^\uFEFF/u, ""));
+  const rawConfig = readJson(configPath);
+  const proposal = readJson(proposalPath);
+  const candidate = currentCandidate();
+  const now = new Date();
+  if (mode === "proposal") {
+    writeFileSync(recordPath, canonicalJson(approvalRecord(rawConfig, proposal, candidate, now)), { flag: "wx", mode: 0o600 });
+    return;
+  }
+  if (!signaturePath || !ownerKeyPath || !outputPath) {
+    throw new Error("Owner approval record, signature, trusted public key and unused output path are required");
+  }
+  const approved = authorizeDeployment({
+    rawConfig, proposal, candidate, now,
+    record: readJson(recordPath), signature: readFileSync(signaturePath), trustedPublicKey: readFileSync(ownerKeyPath, "utf8")
+  });
+  const { config } = approved;
   const { approval, account, region, network } = config;
-  requireCheck(approval.mode === "approved", "recorded owner approval");
   function aws<T>(service: string, operation: string, ...args: string[]): T {
     try {
       const response = execFileSync("aws", [service, operation, ...args, "--region", region, "--output", "json", "--no-cli-pager"],
@@ -23,7 +41,7 @@ function main() {
   }
   const identity = aws<{ Account: string; Arn: string }>("sts", "get-caller-identity");
   const role = approval.deploymentRoleArn.split("/").at(-1);
-  requireCheck(identity.Account === account && identity.Arn.startsWith(`arn:aws:sts::${account}:assumed-role/${role}/`),
+  requireCheck(identity.Account === account && identity.Arn === `arn:aws:sts::${account}:assumed-role/${role}/${approval.deploymentOperator}`,
     "approved account and assumed deployment role");
   const zonal = aws<{ AvailabilityZones: { ZoneName: string }[] }>("ec2", "describe-availability-zones",
     "--filters", "Name=state,Values=available", "Name=zone-type,Values=availability-zone");
@@ -47,9 +65,7 @@ function main() {
     requireCheck(peer?.State === "available" && peer.CidrBlockAssociationSet.some(association =>
       association.CidrBlock === network.peerCidr && association.CidrBlockState.State === "associated"), "available peer VPC and CIDR");
   }
-  const bootstrap = [...Object.values(config.mongo.identities)];
-  if (config.provider.kind === "mongodb") bootstrap.push(...config.provider.keys, config.provider.receiptKey);
-  for (const ref of bootstrap) {
+  for (const ref of bootstrapReferences(config)) {
     const secret = aws<{ KmsKeyId?: string; DeletedDate?: string }>("secretsmanager", "describe-secret", "--secret-id", ref.arn);
     requireCheck(!secret.KmsKeyId && !secret.DeletedDate, "active bootstrap secret using the managed service key");
     const data = aws<{ Versions: { VersionId: string }[] }>("secretsmanager", "list-secret-version-ids",
@@ -70,7 +86,11 @@ function main() {
     );
     requireCheck(images.imageDetails.some(entry => entry.imageDigest === imageDigest), `pinned ${role} image`);
   }
-  console.log("AWS metadata preflight passed. Record peer routing, image provenance, MongoDB migration and IAM test evidence separately.");
+  writeFileSync(outputPath, JSON.stringify(approved.template, null, 2) + "\n", { flag: "wx", mode: 0o600 });
+  console.log(JSON.stringify({
+    stackName: approved.stackName, account, region, DeploymentApproval: approved.parameterValue,
+    reminder: "Review the change set and record independent deployment evidence before execution."
+  }));
 }
 
 main();

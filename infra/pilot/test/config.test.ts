@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { parsePilotConfig } from "../src/config";
+import { bootstrapReferences, parsePilotConfig } from "../src/config";
 
 export function sample() {
   return JSON.parse(readFileSync(new URL("../review.json", import.meta.url), "utf8"));
@@ -35,11 +35,24 @@ test("unsafe config is rejected before constructing resources", () => {
     error instanceof Error && !error.message.includes(secret));
 });
 
+test("bootstrap inventory covers each MongoDB identity, every configured vault key and the receipt key", () => {
+  const raw = sample();
+  assert.equal(bootstrapReferences(parsePilotConfig(raw)).length, 6);
+  const retained = { ...raw.provider.keys[0], id: "kek-v2", arn: raw.provider.keys[0].arn.replace("kek-v1", "kek-v2") };
+  assert.equal(bootstrapReferences(parsePilotConfig({ ...raw, provider: {
+    ...raw.provider, keys: [...raw.provider.keys, retained]
+  } })).length, 7);
+  assert.deepEqual(bootstrapReferences(parsePilotConfig({ ...raw, provider: {
+    kind: "aws-secrets-manager", namespace: "internal", tenantHex: "abcd"
+  } })), Object.values(raw.mongo.identities));
+});
+
 test("deployment approval requires in-account identity, unexpired approval and funded estimates", () => {
   const raw = sample();
   const approval = {
     mode: "approved", reference: "change-004", approvedBy: "Owner", cleanupOwner: "Operator",
-    deploymentRoleArn: `arn:aws:iam::${raw.account}:role/ApprovedDeploy`, endsOn: "2027-01-10",
+    deploymentRoleArn: `arn:aws:iam::${raw.account}:role/ApprovedDeploy`, deploymentOperator: "PilotOperator",
+    startsOn: "2026-12-10", endsOn: "2027-01-10",
     estimatedMonthlyUsd: 50, approvedMonthlyUsd: 75, estimatedInitialUsd: 10, approvedInitialUsd: 20
   };
   const now = new Date("2026-12-10T00:00:00Z");
