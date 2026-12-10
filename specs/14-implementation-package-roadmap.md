@@ -97,8 +97,10 @@ M3.3 uses the accepted M3.1 composition and M3.2 internal Model Gateway contract
 | M6.10d.2 | Independent governed-write authority and explicit write-capable OAuth consent | Independently accepted M6.10c (including R01), accepted M6.10d.1, and owner-approved write-authority architecture decision |
 | M6.10d.3 | Protected Jira Task creation, approval, invocation settlement and unknown-outcome recovery | Independently accepted M6.10d.2 |
 | M6.10e | Authorized Confluence reads and knowledge acquisition | Accepted M6.10c |
-| M6.10e-R02 | Governed Knowledge Publication Review Authority (proposed design; [issue #90](https://github.com/thepembeweb/agentcontext/issues/90)) | Restricted-scope M6.10e-R01 integration and approval of [proposed ADR 009](../docs/adr/009-governed-knowledge-publication-review-authority.md) |
+| M6.10e-R02 | Governed Knowledge Publication Review Authority ([issue #90](https://github.com/thepembeweb/agentcontext/issues/90)) | Restricted-scope M6.10e-R01 integration and [ADR 009 accepted with mandatory implementation conditions](../docs/adr/009-governed-knowledge-publication-review-authority.md#status) |
 | M6.10f | Management UI, protected deployment and integrated acceptance | Accepted M6.10d and M6.10e |
+
+M6.10e-R02 may commence once the documentation-only ADR 009 acceptance amendment is integrated into main. M6.10e-002 remains open until independent positive and negative deterministic runtime acceptance on both configured secret providers.
 
 M6.10d and M6.10e may progress independently once their shared protected contracts are stable. M6.10 completes after independent acceptance of all applicable implementation and live gates. The existing M6.12 prerequisites apply.
 
