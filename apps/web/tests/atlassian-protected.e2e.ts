@@ -121,7 +121,14 @@ test("invalidates changed Jira scope, recovers retirement, and requires fresh co
   const oldScope = await request(page, path, { operation: "discover-resources", id,
     setupRevision: active.setupRevision, accessRevision: active.accessRevision });
   expect([403, 409]).toContain(oldScope.status);
-  await page.getByRole("button", { name: "Recover retirement" }).click();
+  for (let visit = 0; visit < 4; visit++) {
+    const recovering = managementResponse(page, "recover-retirement");
+    await page.getByRole("button", { name: "Recover retirement" }).click();
+    const result = apiContract.operateAtlassianSetup.responses[200].parse(await (await recovering).json()).data;
+    if (result.kind !== "setup") throw Error("Expected retirement status");
+    if (result.setup.retirement === "scheduled") break;
+    expect(result.setup.retirement).toBe("due");
+  }
   await expect(page.getByText("Cleanup scheduled", { exact: true })).toBeVisible({ timeout: 30_000 });
   await expect(page.getByRole("button", { name: "Discover authorized resources" })).toHaveCount(0);
   await page.getByRole("button", { name: "Start fresh consent" }).click();
