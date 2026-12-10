@@ -217,8 +217,12 @@ it.each(["jira", "confluence-spaces", "confluence-pages", "confluence-trees-v1"]
       const list = await http(path);
       expect(apiContract.listAtlassianSetups.responses[200].parse(JSON.parse(list.body)).data.setups).toEqual([{ ...active, management: "available" }]);
       expect((await http(path.replace("/workspace/", "/foreign/"))).status).toBe(404);
-      const retired = await setup({ operation: "retire", ...command(active, "m610f-retire") });
-      expect(retired).toMatchObject({ progress: "reauthorization_required", selection: null, verifiedAt: null, retirement: "scheduled" });
+      let retired = await setup({ operation: "retire", ...command(active, "m610f-retire") });
+      expect(retired).toMatchObject({ progress: "reauthorization_required", selection: null, verifiedAt: null });
+      for (let step = 0; step < 4 && retired.retirement === "due"; step++) {
+        retired = await setup({ operation: "recover-retirement", ...command(retired, "m610f-cleanup-" + step) });
+      }
+      expect(retired.retirement).toBe("scheduled");
     } finally {
       const closed = once(server, "close");
       server.close();
