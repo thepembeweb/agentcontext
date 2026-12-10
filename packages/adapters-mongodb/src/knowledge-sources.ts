@@ -104,6 +104,8 @@ export class MongoKnowledgeSources implements SourceDirectory, SourceTransaction
   }
   async managesConfluence(ws: string,id: string) {
     if (ws !== this.request.scope.workspaceId) return false;
+    // The GitHub-only host has no Confluence authority identity or database grants.
+    if (this.canonicalGitHub && !this.confluence) return false;
     return this.request.read(ws,async rows => !!await new IamState(rows.tx,rows.scope.organisationId).one("atlassian_connector_setups",
       { id, "data.product": "confluence", "data.ownership.workspaceId": ws }));
   }
