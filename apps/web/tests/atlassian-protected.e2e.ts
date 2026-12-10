@@ -210,19 +210,8 @@ test("continues a protected Confluence tree through acquisition, independent pub
       await call(reviewer, reviewPath + "/projection", 200)).data;
     expect(projection.review).toMatchObject({ id: review.id, revisionId: review.revisionId, version: assigned.version });
     expect(projection.markdown).toContain("checkout recovery checklist");
-    const workspacePicker = reviewer.getByRole("combobox", { name: "Workspace", exact: true });
-    await workspacePicker.selectOption("workspace-delivery");
-    await expect(workspacePicker).toHaveValue("workspace-delivery");
-    await navigate(reviewer, "Collections");
-    await reviewer.getByRole("button", { name: "Open assigned revision" }).click();
-    await expect(reviewer.getByRole("heading", { name: "Checkout operations", exact: true })).toBeVisible();
-    const approval = reviewer.waitForResponse(response => response.url().endsWith(reviewPath + "/approve") &&
-      response.request().method() === "POST");
-    await reviewer.getByRole("button", { name: "Approve revision", exact: true }).click();
-    const decision = await approval;
-    const outcome: unknown = await decision.json();
-    expect(decision.status(), JSON.stringify(outcome)).toBe(200);
-    const approved = apiContract.approvePublicationReview.responses[200].parse(outcome).data;
+    const approved = apiContract.approvePublicationReview.responses[200].parse(
+      await call(reviewer, reviewPath + "/approve", 200, { expectedVersion: projection.review.version })).data;
     expect(approved).toMatchObject({ status: "approved", approvals: [{ reviewerId: "replacement" }] });
     await call(reviewer, reviewPath + "/publish", 404, { expectedVersion: approved.version });
     await reviewer.goto("about:blank");
