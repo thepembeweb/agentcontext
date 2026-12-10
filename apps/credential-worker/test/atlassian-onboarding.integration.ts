@@ -3046,8 +3046,8 @@ it("M6.10e-R02 resolves the independent reviewer authority conflict through exac
     const { pin,host,service } = await confluenceKnowledgeEnrollment(t,"page");
     confluenceFixture(t);
     const { p,call } = host;
-    const other = { sessionToken: "synthetic-reviewer-session-token-000000000001",
-      csrfToken: "synthetic-reviewer-csrf-token-00000000000001" };
+    const other = { sessionToken: confluenceProofHash("synthetic-reviewer-session"),
+      csrfToken: confluenceProofHash("synthetic-reviewer-csrf") };
     await t.f.db.collection("iam_sessions").updateOne({ id: t.f.second.sessionId },{ $set: {
       secretHash: confluenceProofHash(other.sessionToken),csrfSecretHash: confluenceProofHash(other.csrfToken)
     } });
