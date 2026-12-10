@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect,it,vi } from "vitest";
 import { awsProjectionKeyDigest,awsProjectionSigner,awsProjectionTrust,currentAwsToolDisclosure,fingerprint,IamPlatform,IamState,MongoCredentialLifecycle,MongoExecutionApprovals,MongoExecutionOutbox,MongoTriggers,MongoExecutionPolicies,MongoExecutionStore,MongoExecutionTools,MongoGraphState,PersistenceError } from "@agentcontext/adapters-mongodb";
-import { canonicalJson,jiraCreate,lambdaDataset,lambdaResource,occurrenceExecutionId,sha256,type ApprovalBinding,type ConnectorTarget,type ModelJsonObject,type ToolPermissionPolicy } from "@agentcontext/domain";
+import { canonicalJson,jiraCreate,lambdaDataset,lambdaResource,occurrenceExecutionId,sha256,type AgentTaskConfiguration,type ApprovalBinding,type ConnectorTarget,type ModelJsonObject,type ToolPermissionPolicy } from "@agentcontext/domain";
 import { InvestigationReportDto, type InvestigationReport } from "@agentcontext/contracts/investigation";
 import { CheckpointJsonDto } from "@agentcontext/contracts/execution";
 import { openSdkInvestigation } from "./aws-tools-graph";
@@ -180,7 +180,8 @@ it("uses the configured provider only for the exact consented task, then fences 
           const protectedStore = new MongoExecutionStore(f.peer,store.actor,1,executionAuthority(deps),taskClock,ids,signal);
           const effects = worker.toolEffects(protectedStore,fence,check);
           const value = await effects.readProtected!(input,signal);
-          return effects.protectedProjection(input.receipt,value,{ signal,remainingMS: () => signal.aborted ? 0 : input.timeoutMs },sign);
+          const projection = await effects.protectedProjection(input.receipt,value,{ signal,remainingMS: () => signal.aborted ? 0 : input.timeoutMs },sign);
+          return { ...projection,value: CheckpointJsonDto.parse(projection.value) };
         },trust);
       },
       checkDisclosure(tx,actor,execution,time,authority) {
@@ -201,15 +202,16 @@ it("uses the configured provider only for the exact consented task, then fences 
     Object.assign(task.definition,scope,{ principalId,nextDue: dueAt });
     const version = task.versions[0]!;
     version.composition = graph.snapshot;
-    version.input = { agentProfileId: graph.snapshot.agentProfileId,agentProfileVersionId: graph.snapshot.agentProfileVersionId,
+    const trigger: AgentTaskConfiguration["trigger"] = { agentProfileId: graph.snapshot.agentProfileId,agentProfileVersionId: graph.snapshot.agentProfileVersionId,
       selectionRevision: 0,consentIds: capabilities.map(value => "checkout-"+value.replace(":","-")),investigation: { question: "Inspect the checkout Lambda memory and timeout configuration in af-south-1." },
       schedule: { kind: "interval",minutes: 60 } };
+    version.input = trigger;
     version.bindings = capabilities.map((capability,index) => ({ providerResourceId: arn,region,capability,
       connectorId: f.binding.connectorId,consentId: version.input.consentIds[index]!,credentialVersion: selected.revision,delegationId: null }));
     const destination = await f.runtime.transaction("background-recipient-create",async tx =>
       (await (await openBackgroundNotifications(tx,scope,deps,f.actor)).createConversation(recipient,workspaceId,() => true)).data);
     const taskVersion = task.task!.versions[0]!;
-    Object.assign(taskVersion.configuration,{ trigger: version.input,instructions: "Summarize the verified configuration and explain missing observations.",
+    Object.assign(taskVersion.configuration,{ trigger,instructions: "Summarize the verified configuration and explain missing observations.",
       requestedBudgets: graph.dependencies.ceilings,notificationPolicy: { kind: "recurring_report",
         destination: { kind: "conversation",conversationId: destination.id },quietHours: { start: "00:00",end: "00:02",timeZone: "UTC" } } });
     await f.runtime.transaction("seed-credential-task",async tx => {
@@ -218,7 +220,7 @@ it("uses the configured provider only for the exact consented task, then fences 
       const options = await author.options();
       expect(options.choices).toHaveLength(1);
       const { agentProfileId,agentProfileVersionId,selectionRevision,consentIds } = options.choices[0]!;
-      const config = { ...taskVersion.configuration,trigger: { ...version.input,agentProfileId,agentProfileVersionId,selectionRevision,consentIds } };
+      const config = { ...taskVersion.configuration,trigger: { ...trigger,agentProfileId,agentProfileVersionId,selectionRevision,consentIds } };
       expect((await author.review(config,1)).scope).toMatchObject({ resource: arn,region });
       await expect(author.create(config,1,"task-draft",true)).rejects.toMatchObject({ code: "conflict" });
       const draft = await author.create(config,1,"task-draft",false);
