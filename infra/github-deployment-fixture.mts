@@ -397,7 +397,7 @@ try {
   stage.name = "protected Agent Builder and execution";
   const agent = { id:fixed.agentWorkspaceId };
   const templates = apiContract.listAgentTemplates.responses[200].parse(await call("listAgentTemplates",agent)).data;
-  assert.equal(templates.versions[0]?.configurable,true);
+  assert.equal(templates.versions[0]?.configurable,true,"The admitted repository must be available to Agent Builder");
   const selectedTemplate = templates.versions[0]!;
   const profile = apiContract.publishAgentProfile.responses[200].parse(await call("publishAgentProfile",agent,{
     profileId:null,expectedVersionId:null,expectedRevision:0,fromTemplate:{ template:{ id:selectedTemplate.id,version:selectedTemplate.version },
@@ -447,7 +447,7 @@ try {
   }
   verifyCanonicalBeforeDispatch("agent-execution","execute");
   const report = apiContract.getRepositoryInvestigation.responses[200].parse(await call("getRepositoryInvestigation",{ ...agent,executionId:run.id })).data;
-  assert.equal(report.synthetic,true);
+  assert.equal(report.synthetic,true,"The fixture report must identify its synthetic observations");
   assert.equal(report.repositoryId,60);
   const journal = apiContract.readRunEvents.responses[200].parse(await call("readRunEvents",{ ...agent,executionId:run.id })).data;
   assert.ok(journal.events.length);
