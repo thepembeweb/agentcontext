@@ -100,7 +100,7 @@ M3.3 uses the accepted M3.1 composition and M3.2 internal Model Gateway contract
 | M6.10e-R02 | Governed Knowledge Publication Review Authority ([issue #90](https://github.com/thepembeweb/agentcontext/issues/90)) | Restricted-scope M6.10e-R01 integration and [ADR 009 accepted with mandatory implementation conditions](../docs/adr/009-governed-knowledge-publication-review-authority.md#status) |
 | M6.10f | Management UI, protected deployment and integrated acceptance | Accepted M6.10d and M6.10e |
 
-M6.10e-R02 may commence once the documentation-only ADR 009 acceptance amendment is integrated into main. M6.10e-002 remains open until independent positive and negative deterministic runtime acceptance on both configured secret providers.
+PR #92 integrated the documentation-only ADR 009 acceptance amendment and cleared R02 commencement. PR #93 delivered the required independent positive and negative deterministic runtime evidence on both configured secret providers. M6.10e-002 is resolved within deterministic implementation scope. [R02 acceptance and integration](../docs/milestone-6/m6.10e-r02-publication-review-authority.md#independent-deterministic-close-out)
 
 M6.10d and M6.10e may progress independently once their shared protected contracts are stable. M6.10 completes after independent acceptance of all applicable implementation and live gates. The existing M6.12 prerequisites apply.
 
@@ -121,6 +121,12 @@ M6.10d.2 requires the owner-approved [ADR 008 — Narrow Independent Jira govern
 M6-SEQ-001 applies to M6.10d.1 only. This decomposition authorizes no further early implementation, live operations, background credential authority or production deployment. M6.9e-P02-001–003 remain unresolved. M6.10e and M6.10f retain their predecessor gates, and M6.12 and M7 requirements are unchanged.
 
 On 2026-12-09, [PR #83](https://github.com/thepembeweb/agentcontext/pull/83) resolved M6.10c-001 and M6.10c-002 within the deterministic source scope. The [independent source acceptance record](../docs/milestone-6/m6.10c-r01-refresh-retirement-recovery.md#independent-source-acceptance--2026-12-09) records the reviewed candidate and merge `350069eae8a28b2feb07fce65489914cfc757bce`. This satisfies the deferred M6.10c source prerequisite; required current-main validation and all applicable provider, security, live and deployment gates remain separate.
+
+### Deterministic predecessor close-out
+
+M6.10-AC records deterministic parent acceptance of M6.10d and M6.10e at main `7416f6b43ed727226967ee89edfab7078baa39b7`. The Jira close-out completes the independent M6.10d.3 review left outstanding by the PR #86 integration exception. The Confluence close-out applies the already accepted and integrated R02-R01 evidence. [Jira parent acceptance](../docs/milestone-6/m6.10d-authorized-jira-tools.md#deterministic-parent-acceptance) · [Confluence parent acceptance](../docs/milestone-6/m6.10e-authorized-confluence-reads.md#deterministic-parent-acceptance)
+
+The predecessor evidence supports commencement of deterministic M6.10f management UI and integration preparation under the existing dependency row. Protected deployment and actual Atlassian operations require separate authorization and evidence. M6.10e-003 upstream permission freshness, M6.9e-P02-001–003, actual Atlassian and selected-secret-provider compatibility, physical isolation and applicable M6.11B.2, M6.12 and M7 gates remain open. The existing [M7 pilot sequencing exception](#owner-approved-sequencing-amendment-2026-12-09) governs separately authorized isolation work before full M6 acceptance. [Integrated close-out](../docs/milestone-6/m6.10-live-atlassian-connectors.md#deterministic-predecessor-close-out)
 
 ### Durable connector mode migration conformance
 
