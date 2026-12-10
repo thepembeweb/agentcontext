@@ -2802,7 +2802,7 @@ const confluenceProofHash = (value: string) => createHash("sha256").update(value
 function confluenceKnowledgeFixture(t: TestFixture, initial: ConfluenceChannel) {
   const { organisationId,workspaceId } = t.f.actor;
   const p = { id: workspaceId };
-  let next = 0, confluenceSources = initial;
+  let next = 0, confluenceSources = initial, indexFails = false;
   let syntheticConfluenceReviewEntitlements: Parameters<typeof durableKnowledge>[6]["syntheticConfluenceReviewEntitlements"];
   function call(operation: keyof ReturnType<typeof durableKnowledge>["handlers"], params: unknown, body?: unknown,
     credentials = t.proof) {
@@ -2814,7 +2814,8 @@ function confluenceKnowledgeFixture(t: TestFixture, initial: ConfluenceChannel) 
         if (!session || !account || account.user.status !== "active" ||
             account.credential.credentialVersion !== session.credentialVersion) throw Error("Fixture session unavailable");
         return { user: account.user,sessionId: session.id,deadline: Date.parse(session.expiresAt) };
-      },{ confluenceSources, ...(syntheticConfluenceReviewEntitlements && { syntheticConfluenceReviewEntitlements }) });
+      },{ confluenceSources, failIndex: () => indexFails,
+        ...(syntheticConfluenceReviewEntitlements && { syntheticConfluenceReviewEntitlements }) });
     return host.handlers[operation]!({ params,query: {},contentType: "application/json",clientKey: "confluence-fixture",
       body: body === undefined ? undefined : JSON.stringify(body),...credentials,trustedOrigin: true,requestId: "confluence-" + ++next })
       .then(async result => { await host.disclose(); return result; });
@@ -2825,7 +2826,8 @@ function confluenceKnowledgeFixture(t: TestFixture, initial: ConfluenceChannel) 
     return apiContract.createSource.responses[201].parse(result.body).data;
   }
   return { call,workspaceId,p,create,setChannel: (next: ConfluenceChannel) => { confluenceSources = next; },
-    setEntitlements: (next: typeof syntheticConfluenceReviewEntitlements) => { syntheticConfluenceReviewEntitlements = next; } };
+    setEntitlements: (next: typeof syntheticConfluenceReviewEntitlements) => { syntheticConfluenceReviewEntitlements = next; },
+    setIndexFailure: (next: boolean) => { indexFails = next; } };
 }
 
 async function confluenceKnowledgeEnrollment(t: TestFixture, kind: "page" | "page-tree" | "spaces" = "page-tree") {
@@ -3198,7 +3200,20 @@ it("M6.10e-R02 resolves the independent reviewer authority conflict through exac
     await expect(view()).rejects.toBeInstanceOf(PlatformNotFoundError);
     expect(await t.f.db.collection("knowledge_approvals").countDocuments({ invalidatedAt: null })).toBe(0);
 
-    let current = await assign(revoked.version);
+    const transaction = t.f.runtime.transaction.bind(t.f.runtime);
+    let lostAcknowledgement = false;
+    const lost = vi.spyOn(t.f.runtime, "transaction").mockImplementation(async (...args) => {
+      const result = await transaction(...args);
+      if (args[0] === "knowledge-confluence-publication-review-authorization" && !lostAcknowledgement) {
+        lostAcknowledgement = true;
+        throw new PersistenceError("unknown_outcome");
+      }
+      return result;
+    });
+    let current = await assign(revoked.version).finally(() => lost.mockRestore());
+    expect(lostAcknowledgement).toBe(true);
+    expect(current.version).toBe(revoked.version + 1);
+    await expect(assign(revoked.version)).rejects.toThrow("Review or draft changed");
     let accepted = await approve(current.version);
     await expect(call("publishReview", reviewParams, { expectedVersion: accepted.version }, other)).rejects.toBeInstanceOf(PlatformNotFoundError);
     const withdrawn = await revoke(accepted.version);
@@ -3207,9 +3222,28 @@ it("M6.10e-R02 resolves the independent reviewer authority conflict through exac
     expect(current).toMatchObject({ status: "awaiting-review", approvals: expect.arrayContaining([{ ...accepted.approvals.at(-1), invalidatedAt: expect.any(String) }]) });
     current = await assign(current.version);
     accepted = await approve(current.version);
+    await proofRows.updateOne({ id: "provider-content-entitlement" }, { $set: { active: false } });
+    await expect(view()).rejects.toBeInstanceOf(PlatformNotFoundError);
+    await expect(call("publishReview", reviewParams, { expectedVersion: accepted.version })).rejects.toThrow("returned to awaiting review");
+    current = (await queue())[0]!;
+    await proofRows.updateOne({ id: "provider-content-entitlement" }, { $set: { active: true }, $inc: { version: 1 } });
+    await expect(view()).rejects.toBeInstanceOf(PlatformNotFoundError);
+    current = await revoke(current.version);
+    current = await assign(current.version);
+    accepted = await approve(current.version);
+    host.setIndexFailure(true);
     const published = apiContract.publishReview.responses[200].parse((await call("publishReview", reviewParams,
       { expectedVersion: accepted.version })).body).data;
     expect(published.status).toBe("published");
+    expect(await docs.findOne({ id: document.id })).toMatchObject({ value: { searchableRevisionId: null } });
+    expect(apiContract.searchKnowledge.responses[200].parse((await call("searchKnowledge", p, search)).body).data).toEqual([]);
+    const history = apiContract.listDocumentPublications.responses[200].parse((await call("listDocumentPublications", dp)).body).data;
+    expect(history).toMatchObject([{ revisionId: review.revisionId, indexingStatus: "failed" }]);
+    const index = { ...dp, publicationId: history[0]!.id };
+    await expect(call("retryPublicationIndexing", index, {}, other)).rejects.toBeInstanceOf(PlatformNotFoundError);
+    host.setIndexFailure(false);
+    expect(apiContract.retryPublicationIndexing.responses[200].parse((await call("retryPublicationIndexing", index, {})).body).data)
+      .toMatchObject({ indexingStatus: "indexed" });
     expect(await docs.findOne({ id: document.id })).toMatchObject({ value: { searchableRevisionId: review.revisionId } });
     const results = apiContract.searchKnowledge.responses[200].parse((await call("searchKnowledge", p, search)).body).data;
     const citation = results.map(item => item.citation).find(item => item.provenance.some(entry => entry.referenceId === snapshot.id));
@@ -3258,7 +3292,7 @@ it("M6.10e-R02 resolves the independent reviewer authority conflict through exac
     await expect(call("getCitation", cp)).rejects.toBeInstanceOf(PlatformNotFoundError);
     expect(await t.f.db.collection("knowledge_snapshots").countDocuments({ id: snapshot.id })).toBe(1);
   } finally { await t.f.close(); }
-},240_000);
+},300_000);
 
 it("M6.10e-R01 preserves exact Confluence snapshot provenance and withholds tampered or locally revoked history", async () => {
   const t = await fixture();
