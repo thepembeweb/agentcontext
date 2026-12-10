@@ -191,6 +191,11 @@ function SessionApp({ runtimeMode, client, replaceRealm, replaceScenarioRealm, h
       setTaskHash("");
     }
     if (next !== "Knowledge Sources") setSourceEnrollment(undefined);
+    if (next === "Collections" && !workspaces.error && selectedWorkspace?.type === "knowledge" &&
+      selectedWorkspace.access.canAccessResources) {
+      // Returning through a suspended route can reuse the existing Collections observer.
+      void cache.invalidateQueries({ queryKey: ["knowledge", selectedWorkspace.id, "collections"], exact: true });
+    }
     setPage(next);
   }
   const [runLink, setRunLink] = useState<{ws:string; id:string; after?:string | undefined; reportId?:string | undefined} | null>(null);

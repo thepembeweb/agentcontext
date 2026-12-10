@@ -558,6 +558,7 @@ test("clears an open document when its read access is revoked", async ({ page },
   await expect(page.getByText("Protected unsaved content")).toHaveCount(0);
   await page.getByRole("button", { name: "Refresh access" }).click();
   await expect(page.getByRole("heading", { name: "Collections and documents" })).toBeVisible();
+  await expect(page.getByText("No collections yet.")).toBeVisible();
   await expect(page.getByRole("button", { name: "Checkout Architecture (active)" })).toHaveCount(0);
   await expect(page.locator("textarea")).toHaveCount(0);
   await expect(page.getByText("Protected unsaved content")).toHaveCount(0);
