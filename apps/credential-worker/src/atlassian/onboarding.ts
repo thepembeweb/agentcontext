@@ -4,7 +4,8 @@ import type { Attribution, MongoInfrastructure } from "@agentcontext/adapters-mo
 import { atlassianReservation, MongoAtlassianGrantRegistry, MongoAtlassianRefresh, MongoAtlassianSetup } from "@agentcontext/adapters-mongodb/atlassian-onboarding";
 import type { AtlassianSetupSnapshot } from "@agentcontext/adapters-mongodb/atlassian-onboarding";
 import {
-  atlassianCallbackContinuation, atlassianOAuthProfile, atlassianProductForProfile, jiraTaskCreationOAuthProfile, atlassianPageCandidate, atlassianSelectResources,
+  atlassianCallbackContinuation, atlassianOAuthProfile, atlassianProductForProfile, confluenceTreeOAuthProfile, jiraTaskCreationOAuthProfile,
+  atlassianPageCandidate, atlassianSelectResources,
   atlassianScopesByProfile, atlassianSelectSite, atlassianSetupCommand, atlassianSetupCreate, atlassianSetupKey,
   atlassianSetupVersion
 } from "@agentcontext/contracts/atlassian-onboarding";
@@ -18,7 +19,7 @@ import type { Clock, IdGenerator } from "@agentcontext/ports";
 import type { z } from "zod";
 import { credentialPermission } from "../permission";
 import { composeStorage } from "../provider";
-import { credentialActor } from "../session";
+import { credentialActor, credentialReadActor } from "../session";
 import type { credentialSessionProof } from "../session";
 import {
   atlassianOAuthApplication, authorizationUrl, callbackQuery, exchangeAuthorizationCode
@@ -63,6 +64,7 @@ function eligible(selection: AtlassianSelection, profile: z.infer<typeof atlassi
   if (selection.product !== atlassianProductForProfile(profile)) return false;
   if (selection.product === "jira") return profile === jiraTaskCreationOAuthProfile
     ? selection.projectIds.length === 1 : selection.projectIds.length > 0;
+  if (profile === confluenceTreeOAuthProfile) return selection.selection.kind === "page-tree";
   return selection.selection.kind === "spaces" ? selection.selection.spaceIds.length > 0 :
     profile === "confluence-pages";
 }
@@ -82,6 +84,7 @@ export interface AtlassianOnboardingConfiguration {
   operationalFixtures?: true;
   /** The trusted deterministic host supplies the same execution authority used to admit the invocation. */
   jiraExecutionAuthority?: JiraExecutionAuthority;
+  confluenceExecutionAuthority?: JiraExecutionAuthority;
 }
 
 /** Compose only in the protected offline worker. There are no default network senders or public routes. */
@@ -89,7 +92,8 @@ export async function composeAtlassianOnboarding(runtime: MongoInfrastructure, g
   clock: Clock, ids: IdGenerator, settings: AtlassianOnboardingConfiguration) {
   const application = inputOf(atlassianOAuthApplication, settings.currentApplication());
   const receiptKey = Uint8Array.from(settings.receiptKey);
-  if ((settings.jiraExecutionAuthority || application.profiles.includes(jiraTaskCreationOAuthProfile)) &&
+  if ((settings.jiraExecutionAuthority || settings.confluenceExecutionAuthority || application.profiles.includes(jiraTaskCreationOAuthProfile) ||
+    application.profiles.includes(confluenceTreeOAuthProfile)) &&
     !settings.operationalFixtures) throw new AtlassianFailure("invalid-configuration");
   if (settings.operationalFixtures && (settings.env.CREDENTIAL_PROVIDER_MODE !== "local-test" ||
     !runtime.sharesCredentialFixture(grantRegistryRuntime))) throw new AtlassianFailure("invalid-configuration");
@@ -155,7 +159,8 @@ export async function composeAtlassianOnboarding(runtime: MongoInfrastructure, g
     }),
     currentConfig, readClientSecret: reference => settings.readClientSecret(reference),
     send: settings.send, signal: stopping, ...(settings.reserveTransport && { reserve: settings.reserveTransport }),
-    ...(settings.jiraExecutionAuthority && { jiraExecutionAuthority: settings.jiraExecutionAuthority, jiraTaskFixture: settings.send })
+    ...(settings.jiraExecutionAuthority && { jiraExecutionAuthority: settings.jiraExecutionAuthority, jiraTaskFixture: settings.send }),
+    ...(settings.confluenceExecutionAuthority && { confluenceExecutionAuthority: settings.confluenceExecutionAuthority })
   }) : undefined;
 
   function invalidate(id: string, attemptId?: string) {
@@ -202,7 +207,9 @@ export async function composeAtlassianOnboarding(runtime: MongoInfrastructure, g
     return (op: Operation) => {
       if (op === "disclosure" || op.operation === "sites") return true;
       if (!cloudId || op.cloudId !== cloudId || !op.operation.startsWith(product + "-")) return false;
-      return !preEnrollment || op.operation === product + "-identity";
+      if (preEnrollment) return op.operation === product + "-identity";
+      return product === "jira" || op.operation === "confluence-identity" || op.operation === "confluence-spaces" ||
+        op.operation === "confluence-space" || op.operation === "confluence-page";
     };
   }
 
@@ -249,7 +256,10 @@ export async function composeAtlassianOnboarding(runtime: MongoInfrastructure, g
         workspaceId: row.data.ownership.workspaceId, ownerId: row.data.ownerId, connectorId: row.id,
         configurationRevision: row.data.configurationRevision },
       originId: attempt.id, selection, credential: grant.ref,
-      ...(row.data.profile === jiraTaskCreationOAuthProfile && { jiraTaskCreation: true as const })
+      ...(row.data.profile === jiraTaskCreationOAuthProfile && { jiraTaskCreation: true as const }),
+      ...(row.data.profile === confluenceTreeOAuthProfile && { confluenceTrees: true as const }),
+      ...(row.data.profile === "confluence-pages" && selection.product === "confluence" &&
+        selection.selection.kind === "spaces" && { confluencePages: true as const })
     };
     const observation = await verifier.verify(enrollment, { ...token, bindingFingerprint: atlassianEnrollmentFingerprint(enrollment) },
       { enrollment, ...authority(actor, snapshot, signal, scoped(snapshot, connection.cloudId)) });
@@ -491,7 +501,9 @@ export async function composeAtlassianOnboarding(runtime: MongoInfrastructure, g
         currentConfig();
         const version = inputOf(atlassianSetupVersion, input), snapshot = await repo.load(actor, version.id, version);
         const page = candidate === undefined ? undefined : inputOf(atlassianPageCandidate, candidate);
-        if (page && snapshot.row.data.profile !== "confluence-pages") throw new AtlassianFailure("insufficient-scope");
+        if (page && snapshot.row.data.profile !== "confluence-pages" && snapshot.row.data.profile !== confluenceTreeOAuthProfile) {
+          throw new AtlassianFailure("insufficient-scope");
+        }
         return within(snapshot, async signal => {
           const token = cached(snapshot), { row } = snapshot, connection = connectionOf(row, application.applicationId);
           await admitted(actor, snapshot, signal);
@@ -570,6 +582,21 @@ export async function composeAtlassianOnboarding(runtime: MongoInfrastructure, g
   }
 
   return {
+    knowledge: operations && {
+      verificationKey: operations.verificationKey,
+      fence: operations.fenceConfluenceSource,
+      async inventory(organisationId: string, workspaceId: string, proof: { sessionToken: string }, connectorId: string) {
+        currentConfig();
+        const actor = await credentialReadActor(runtime,clock,organisationId,workspaceId,proof);
+        return operations.authenticate(actor).confluenceSourceInventory({ id: connectorId });
+      },
+      async snapshot(organisationId: string, workspaceId: string, proof: z.input<typeof credentialSessionProof>,
+        input: unknown, cancellation?: AbortSignal) {
+        currentConfig();
+        const actor = await credentialActor(runtime,clock,organisationId,workspaceId,proof);
+        return operations.authenticate(actor).acquireConfluenceSource(input,cancellation);
+      }
+    },
     async authenticate(organisationId: string, workspaceId: string, proof: z.input<typeof credentialSessionProof>) {
       currentConfig();
       const actor = await credentialActor(runtime, clock, inputOf(internalId, organisationId), inputOf(internalId, workspaceId), proof);

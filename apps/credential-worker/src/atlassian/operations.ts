@@ -1,4 +1,4 @@
-import { IamState, MongoCredentialLifecycle, PersistenceError, fingerprint } from "@agentcontext/adapters-mongodb";
+import { IamState, MongoCredentialLifecycle, PersistenceError, fingerprint, resumeConfluenceSource, sealConfluenceSource } from "@agentcontext/adapters-mongodb";
 import type { Attribution, MongoInfrastructure, TransactionContext } from "@agentcontext/adapters-mongodb";
 import { MongoAtlassianRefresh } from "@agentcontext/adapters-mongodb/atlassian-onboarding";
 import type { AtlassianRefreshAttempt, MongoAtlassianSetup } from "@agentcontext/adapters-mongodb/atlassian-onboarding";
@@ -21,9 +21,17 @@ import {
   IndependentJiraTaskMutationDto, IndependentJiraTaskProposalDto, IndependentJiraTaskReviewDto,
   type IndependentJiraTaskTarget, type JiraTaskCreationOperation
 } from "@agentcontext/contracts/jira-write";
-import { jiraTaskCreationOAuthProfile } from "@agentcontext/contracts/atlassian-onboarding";
+import { confluenceTreeOAuthProfile, jiraTaskCreationOAuthProfile, type AtlassianOAuthProfile } from "@agentcontext/contracts/atlassian-onboarding";
 import { AtlassianFailure, AtlassianTransport, type AtlassianSender, type VerificationAuthority } from "./transport";
 import { observeJiraRead } from "./jira-reads";
+import { atlassianConfluenceRead, atlassianConfluenceReadResult } from "@agentcontext/contracts/confluence-reads";
+import { atlassianSpace } from "@agentcontext/contracts/atlassian-verification";
+import { confluenceReadObservation, selectConfluenceRead, type ConfluenceCapture } from "./confluence-reads";
+import { confluenceExecutionRead } from "./confluence-execution";
+import { admitConfluenceSource, confluenceSourceSigning, projectConfluenceSource, sourceQuery } from "./confluence-source";
+import { confluenceSourceBatch, confluenceSourceRequest, type ConfluenceSourceProjection } from "@agentcontext/contracts/confluence-source";
+import { confluenceReadLimits } from "@agentcontext/contracts/confluence-reads";
+import { sha256, sourceProviderResource, inspectJson, guardrailLimits } from "@agentcontext/domain";
 import { buildJiraTaskOperation, verifyJiraTaskMetadata } from "./jira-task";
 import { jiraExecutionRead, type JiraExecutionAuthority } from "./jira-execution";
 import { AtlassianVerification, atlassianEnrollmentFingerprint, type AtlassianVerificationEnrollment } from "./verification";
@@ -92,6 +100,7 @@ interface Configuration {
   track(work: Promise<unknown>): void;
   reserve?(): void;
   jiraExecutionAuthority?: JiraExecutionAuthority;
+  confluenceExecutionAuthority?: JiraExecutionAuthority;
   jiraTaskFixture?: AtlassianSender;
 }
 
@@ -103,6 +112,7 @@ export async function composeAtlassianOperations(settings: Configuration) {
     throw error;
   });
   const verifier = new AtlassianVerification(settings.send, clock, application.applicationId);
+  const sourceSigning = confluenceSourceSigning(receiptKey,fingerprint(application));
   const cache = new AtlassianTokenCache(clock);
   const foreground = new Map<AbortController, string>();
   const physical = new Set<Promise<unknown>>();
@@ -152,6 +162,13 @@ export async function composeAtlassianOperations(settings: Configuration) {
 
   return {
     invalidate,
+    verificationKey: sourceSigning.verificationKey,
+    async fenceConfluenceSource(tx: TransactionContext, actor: Attribution, expected: ConfluenceSourceProjection) {
+      const active = await current(tx,actor,expected.binding.id);
+      if (fingerprint(projectConfluenceSource(active,expected.validUntil)) !== fingerprint(expected)) return deny();
+      const rotation = await refresh.current(tx,active.reservation.generation,active.version.ref);
+      if (rotation && rotation.outcome.phase !== "claimed") return deny();
+    },
     authenticate(actor: Attribution) {
       const cacheKey = (value: Current, owner = actor) =>
         fingerprint([owner, value.authority, value.pin, value.version.ref, application.id]);
@@ -196,10 +213,11 @@ export async function composeAtlassianOperations(settings: Configuration) {
         binding: AtlassianOperationalBinding;
         evidence: AtlassianVerificationResult;
         transport: AtlassianTransport;
+        requestsLeft(): number;
       };
 
       async function withAccess<T>(requestPin: AtlassianOperationalBinding, deadline: number, requestBudget: number,
-        cancellation: AbortSignal, select: (selected: AtlassianSelection) => AtlassianSelection,
+        cancellation: AbortSignal, select: (selected: AtlassianSelection, profile: AtlassianOAuthProfile) => AtlassianSelection,
         permits: (operation: Parameters<VerificationAuthority["assertCurrent"]>[0], current: Current["pin"]) => boolean,
         observe: (observation: Observation) => Promise<T>,
         execution?: { fence(tx: TransactionContext, binding: AtlassianOperationalBinding): Promise<void>; remainingMS(): number; checkLocal(): void },
@@ -234,7 +252,7 @@ export async function composeAtlassianOperations(settings: Configuration) {
         };
         const budget = (until = Infinity) => ({ signal, remainingMS: () => remainingMS(until) });
         let active = await runtime.transaction("atlassian-action-admission", tx => authorized(tx, requestPin), "snapshot", budget());
-        const selection = select(active.selection);
+        const selection = select(active.selection, active.row.data.profile);
         const inTransaction = async (tx: TransactionContext) => {
           const observed = await authorized(tx, active.pin);
           if (observed.authority !== active.authority || fingerprint(observed.operation) !== fingerprint(active.operation)) deny();
@@ -412,7 +430,10 @@ export async function composeAtlassianOperations(settings: Configuration) {
           scope: { ownership: "workspace", organisationId: actor.organisationId, workspaceId: actor.workspaceId,
             ownerId: actor.principalId, connectorId: active.pin.id, configurationRevision: active.pin.configurationRevision },
           credential: active.version.ref, originId: active.attempt.id, selection,
-          ...(taskCreation && { jiraTaskCreation: true })
+          ...(taskCreation && { jiraTaskCreation: true }),
+          ...(active.row.data.profile === confluenceTreeOAuthProfile && { confluenceTrees: true }),
+          ...(active.row.data.profile === "confluence-pages" && selection.product === "confluence" &&
+            selection.selection.kind === "spaces" && { confluencePages: true })
         };
         const authority = {
           enrollment, signal, beforeDispatch: reserve, trackTransport: track,
@@ -427,7 +448,7 @@ export async function composeAtlassianOperations(settings: Configuration) {
         if (evidence.coverage !== "complete") throw new AtlassianFailure("pagination-limit");
         const binding = atlassianOperationalBinding.parse(active.pin);
         const transport = new AtlassianTransport(settings.send, clock, authority, token.accessToken, token.expiresAt);
-        const result = await observe({ binding, evidence, transport });
+        const result = await observe({ binding, evidence, transport, requestsLeft: () => remaining });
         await material(active.version.ref, active.operation.proof, signal, usable, execution && check);
         await usable();
         cache.remember(cacheKey(active), token, active.pin.id, active.pin.credentialVersion);
@@ -492,6 +513,130 @@ export async function composeAtlassianOperations(settings: Configuration) {
           settings.currentConfig();
           execution.checkLocal();
           return result;
+        });
+      }
+
+      async function runConfluence(raw: unknown, historical: boolean, cancellation?: AbortSignal) {
+        const request = input(atlassianConfluenceRead, raw);
+        const authority = settings.confluenceExecutionAuthority;
+        if (!authority) return deny();
+        return withForeground(request.id, request.credentialVersion, cancellation, async signal => {
+          const pin = atlassianOperationalBinding.strip().parse(request);
+          const observation = confluenceReadObservation(request);
+          const select = (selected: AtlassianSelection, profile: AtlassianOAuthProfile) =>
+            selectConfluenceRead(request, selected, profile);
+          const execution = confluenceExecutionRead(runtime, actor, clock, ids, authority, request, signal,
+            async (tx, currentPin, result) => {
+              const fresh = await current(tx, actor, pin.id);
+              if (fingerprint(fresh.pin) !== fingerprint(currentPin)) return deny();
+              select(fresh.selection, fresh.row.data.profile);
+              if (result) {
+                const rotation = await refresh.current(tx, fresh.reservation.generation, fresh.version.ref);
+                if (rotation && rotation.outcome.phase !== "claimed") return deny();
+              }
+              return fresh.deadline;
+            });
+          const prior = historical ? await execution.existing(pin) : null;
+          if (!historical) await execution.admit(pin);
+          const result = await withAccess(pin, request.deadline, request.requestBudget, signal, select,
+            observation.permits, async ({ binding, evidence, transport }) => {
+              if (evidence.product !== "confluence") return deny();
+              const result = await observation.observe(transport, evidence.spaces.map(space => atlassianSpace.strip().parse(space)));
+              return atlassianConfluenceReadResult.parse({ binding, observedAt: now(), result });
+            }, { checkLocal: execution.checkLocal, remainingMS: execution.remainingMS, fence: tx => execution.fence(tx, historical) });
+          if (prior) {
+            if (fingerprint(prior.binding) !== fingerprint(result.binding) || fingerprint(prior.result) !== fingerprint(result.result) ||
+                fingerprint(await execution.existing(result.binding)) !== fingerprint(prior)) return deny();
+          } else await execution.publish(result);
+          settings.currentConfig();
+          execution.checkLocal();
+          return result;
+        });
+      }
+
+      async function acquireConfluenceSource(raw: unknown, cancellation?: AbortSignal) {
+        const request = input(confluenceSourceRequest,raw);
+        const end = Math.min(request.deadline,now() + 30_000);
+        if (end <= now()) throw new AtlassianFailure("timeout");
+        const active = await load(request.connectorId);
+        return withForeground(active.pin.id,active.pin.credentialVersion,cancellation,async local => {
+          const signal = AbortSignal.any([local,settings.signal,AbortSignal.timeout(Math.max(0,end - now()))]);
+          const remainingMS = () => signal.aborted ? 0 : end - now();
+          const checkLocal = () => { if (remainingMS() <= 0) deny(); settings.currentConfig(); };
+          const admitted = await runtime.transaction("confluence-source-admit",tx =>
+            admitConfluenceSource(runtime,tx,actor,clock,{ ...request,deadline: end }),"snapshot",{ signal,remainingMS });
+          const { source, request: authority } = admitted;
+          const selected = projectConfluenceSource(active);
+          const checkpoint = resumeConfluenceSource(source,authority,selected,sourceSigning.verificationKey);
+          const query = sourceQuery(selected,source.value);
+          const observation = confluenceReadObservation(query);
+          const select = (selected: AtlassianSelection, profile: AtlassianOAuthProfile) => selectConfluenceRead(query,selected,profile);
+          async function fence(tx: TransactionContext) {
+            checkLocal();
+            await authority.fenceRead(tx);
+            const saved = await new IamState(tx,actor.organisationId).one("source_bindings",
+              { id: source.id,workspaceId: actor.workspaceId,revision: source.revision });
+            if (!saved || fingerprint(saved.value) !== fingerprint(source.value)) return deny();
+            checkLocal();
+          }
+          const acquired = await withAccess(active.pin,authority.deadline,confluenceReadLimits.requests,signal,select,observation.permits,
+            async ({ binding,evidence,transport,requestsLeft }) => {
+              if (evidence.product !== "confluence") return deny();
+              const capture: ConfluenceCapture = { pages: [],failures: new Set(),requestsLeft,
+                ...(checkpoint && { resume: { inventory: checkpoint.inventory,offset: checkpoint.snapshotIds.length } }) };
+              try {
+                await observation.observe(transport,evidence.spaces.map(space => atlassianSpace.strip().parse(space)),capture);
+              } catch (error) {
+                if (!(error instanceof AtlassianFailure) || error.code !== "page-inaccessible") throw error;
+                capture.failures.add("page-unavailable");
+              }
+              return { binding,...capture,expiresAt: evidence.expiresAt };
+            },{ fence,checkLocal,remainingMS });
+          const resource = sourceProviderResource(source.value,true);
+          if (!resource) return deny();
+          const { binding } = acquired;
+          const rootId = resource.kind === "page-tree" ? resource.providerResourceId.slice("tree:".length) : "";
+          const batch = await authority.retrievalTransaction("confluence-source-seal",async rows => {
+            const fresh = await current(rows.tx,actor,binding.id);
+            const projection = projectConfluenceSource(fresh,Math.min(authority.deadline,acquired.expiresAt));
+            if (fingerprint(projection.binding) !== fingerprint(binding)) return deny();
+            const currentSource = await rows.one("source_bindings",{ id: source.id,revision: source.revision });
+            if (!currentSource || fingerprint(currentSource.value) !== fingerprint(source.value)) return deny();
+            const items = await Promise.all(acquired.pages.map(async ({ page,content }) => {
+              const inspection = inspectJson({ title: page.title,content },guardrailLimits.providerBytes,{ content: true });
+              if (inspection !== "allow" && inspection !== "instruction-like") throw new AtlassianFailure("malformed-response");
+              return {
+                externalResourceId: await sha256(JSON.stringify([binding.cloudId,page.id])),
+                sourceLocator: "confluence:" + binding.cloudId + ":page:" + page.id,
+                externalRevision: String(page.version),title: page.title,content,contentHash: await sha256(content),
+                sourceUpdatedAt: page.updatedAt,
+                metadata: { trust: "untrusted-external",kind: "connector",resourceId: binding.id,provider: "atlassian-confluence",
+                  providerResourceId: resource.providerResourceId,credentialVersion: String(binding.accessRevision),
+                  applicationId: application.applicationId,accountId: binding.accountId,cloudId: binding.cloudId,
+                  spaceId: page.spaceId,pageId: page.id,parentId: page.parentId ?? "",rootId,normalizationVersion: "1" }
+              };
+            }));
+            const { progress } = acquired;
+            const remaining = progress ? progress.total - progress.offset - items.length : 0;
+            const priorSnapshotIds = progress?.offset && checkpoint ? checkpoint.snapshotIds : [];
+            const failures = new Set(acquired.failures);
+            if (priorSnapshotIds.length && fingerprint(resumeConfluenceSource(currentSource,authority,projection,
+                sourceSigning.verificationKey) ?? null) !== fingerprint(checkpoint ?? null)) return deny();
+            if (!failures.size && !remaining && source.value.currentSnapshotIds.length) {
+              const prior = priorSnapshotIds.length ? await rows.list("knowledge_snapshots",{ id: { $in: priorSnapshotIds } }) : [];
+              if (prior.length !== priorSnapshotIds.length) return deny();
+              const observed = new Set([...prior.map(row => row.value.externalResourceId),...items.map(item => item.externalResourceId)]);
+              const current = await rows.list("knowledge_snapshots",{ id: { $in: source.value.currentSnapshotIds } });
+              if (current.length !== source.value.currentSnapshotIds.length ||
+                  current.some(row => !observed.has(row.value.externalResourceId))) failures.add("previous-page-unconfirmed");
+            }
+            const result = confluenceSourceBatch.parse({ acquisitionId: ids.next("confluence-source"),projection,items,
+              failures: [...failures].sort(),priorSnapshotIds,remaining });
+            await sealConfluenceSource(rows,authority,currentSource,result,sourceSigning.verificationKey,sourceSigning.sign,progress?.inventory);
+            return result;
+          },{ signal,remainingMS });
+          checkLocal();
+          return batch;
         });
       }
 
@@ -657,7 +802,11 @@ export async function composeAtlassianOperations(settings: Configuration) {
         recoverIndependentJiraTask: (raw: unknown) => taskAuthority(settings.signal).outcome(input(IndependentJiraTaskMutationDto, raw)),
         activate, async binding(raw: unknown) { return (await load(input(atlassianSetupKey, raw).id)).pin; }, verify,
         readJira: (raw: unknown, cancellation?: AbortSignal) => runJira(raw, false, cancellation),
-        retrieveJira: (raw: unknown, cancellation?: AbortSignal) => runJira(raw, true, cancellation)
+        retrieveJira: (raw: unknown, cancellation?: AbortSignal) => runJira(raw, true, cancellation),
+        readConfluence: (raw: unknown, cancellation?: AbortSignal) => runConfluence(raw, false, cancellation),
+        retrieveConfluence: (raw: unknown, cancellation?: AbortSignal) => runConfluence(raw, true, cancellation),
+        async confluenceSourceInventory(raw: unknown) { return projectConfluenceSource(await load(input(atlassianSetupKey, raw).id)); },
+        acquireConfluenceSource
       };
     }
   };

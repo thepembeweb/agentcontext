@@ -41,9 +41,8 @@ function verifies(scope: Scope,sourceId: string,record: Seal,publicKey: string) 
 }
 
 export async function retainedGitHubSourceIsAuthentic(rows: KnowledgeRows,snapshot: Row<"knowledge_snapshots">,
-  source: KnowledgeSource | undefined,verificationKey: (connectorId: string) => string | undefined) {
+  source: KnowledgeSource | undefined,saved: KnowledgeSource | undefined,verificationKey: (connectorId: string) => string | undefined) {
   const { value,githubAcquisition: seal } = snapshot;
-  const saved = (await rows.one("source_binding_versions",{ id: value.sourceId,revision: snapshot.bindingVersion }))?.value;
   if (!seal) {
     if (value.metadata.trust === "untrusted-external") return false;
     const git = [source,saved].flatMap(source => source?.type === "git" ? [source.connectorId] : []);

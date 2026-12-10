@@ -149,9 +149,14 @@ export interface SourceSnapshot {
 
 export type SourceSnapshotItem = Omit<SourceSnapshot, "id" | "workspaceId" | "sourceId" | "capturedAt">;
 export type RepositoryAcquisition = { acquisitionId: string; items: SourceSnapshotItem[]; failures: string[] };
+export type ConfluenceAcquisition = RepositoryAcquisition & { priorSnapshotIds: string[]; remaining: number };
 
 export async function githubSourceSnapshotId(sourceId: string, acquisitionId: string, externalResourceId: string) {
   return "snapshot-"+await sha256(JSON.stringify(["github-source-snapshot-v1",sourceId,acquisitionId,externalResourceId]));
+}
+
+export async function confluenceSourceSnapshotId(sourceId: string, acquisitionId: string, externalResourceId: string) {
+  return "snapshot-" + await sha256(JSON.stringify(["confluence-source-snapshot-v1",sourceId,acquisitionId,externalResourceId]));
 }
 
 export function sourceSnapshotItem({ id: _id, workspaceId: _workspace, sourceId: _source, capturedAt: _time, ...item }: SourceSnapshot): SourceSnapshotItem {
@@ -180,6 +185,17 @@ export function sourceSyncOutcome(previous: KnowledgeSource, snapshotIds: string
   const outcome = failed ? (snapshotIds.length ? "partial" as const : "failed" as const)
     : additions ? "created" as const : queued ? "recovered" as const : "unchanged" as const;
   return { updated, job, outcome };
+}
+
+export function confluenceSourceSyncOutcome(previous: KnowledgeSource, snapshotIds: string[],
+  acquisition: Pick<ConfluenceAcquisition, "remaining" | "failures">, now: string) {
+  if (acquisition.remaining > 0) return {
+    updated: { ...previous, syncStatus: "syncing" as const, lastSyncedAt: now, updatedAt: now },
+    job: null, outcome: "partial" as const
+  };
+  const prior = new Set(previous.currentSnapshotIds);
+  const changed = prior.size !== snapshotIds.length || snapshotIds.some(id => !prior.has(id));
+  return sourceSyncOutcome(previous,snapshotIds,changed ? 1 : 0,acquisition.failures,now);
 }
 
 export const interruptedIngestionError = Object.freeze({

@@ -1,5 +1,5 @@
 import type { Connector, ConnectorResource, ConnectorWorkspaceShare, IngestionJob, KnowledgeDocument, KnowledgeSource, Permission, PublicConnector, QuickNote, SourceSelection, SourceSnapshot } from "@agentcontext/domain";
-import { githubSourceSnapshotId, sourceProviderResource, sourceAuthentication, permitsCredential, reusableSourceSnapshot, sourceSyncOutcome, type RepositoryAcquisition } from "@agentcontext/domain";
+import { confluenceSourceSnapshotId, githubSourceSnapshotId, sourceProviderResource, sourceAuthentication, permitsCredential, reusableSourceSnapshot, confluenceSourceSyncOutcome, sourceSyncOutcome, type ConfluenceAcquisition, type RepositoryAcquisition } from "@agentcontext/domain";
 import type { AuthorisationService, AuthorisationWriteProof, Clock, IdGenerator, KnowledgeDirectory, KnowledgeReader, ResourceScope,
   SourceDirectory, SourceTransactions, PlatformWriteResult, WorkspaceDirectory } from "@agentcontext/ports";
 import { AuthorisationStateChangedError } from "./authorisation";
@@ -56,6 +56,10 @@ export class SourceService {
     catalogue: Record<Connector["provider"], readonly Pick<ConnectorResource, "providerResourceId" | "name" | "kind">[]>;
     governance: SourceConnectorAuthority;
     fixtureGit?: (connectorId: string, repository: string) => { commitSha: string; content: string; path: string } | null;
+    confluenceSource?: {
+      manages(connectorId: string): boolean | Promise<boolean>;
+      snapshot(source: Extract<KnowledgeSource,{ type: "confluence" }>): Promise<ConfluenceAcquisition>;
+    };
     repositorySource?: {
       manages(connectorId: string): boolean | Promise<boolean>;
       snapshot(source: Extract<KnowledgeSource,{ type: "git" }>): Promise<RepositoryAcquisition>;
@@ -267,7 +271,7 @@ export class SourceService {
     const read = await this.requireSourceRead(actor, workspaceId, previous, "derived-read");
     const update = await this.requireProof(actor, workspaceId, "knowledge:update", this.sourceScope(previous));
     const related = await this.requireRelated(actor, workspaceId, input);
-    const item: KnowledgeSource = { ...input, id, workspaceId, name: input.name.trim(), syncStatus: previous.syncStatus,
+    const item: KnowledgeSource = { ...input, id, workspaceId, name: input.name.trim(), syncStatus: previous.type === "confluence" && previous.syncStatus === "syncing" ? "not-synced" : previous.syncStatus,
       lastSyncedAt: previous.lastSyncedAt, lastSuccessfulSyncAt: previous.lastSuccessfulSyncAt,
       currentSnapshotIds: [...previous.currentSnapshotIds],
       createdBy: previous.createdBy, createdAt: previous.createdAt, updatedAt: this.deps.clock.now().toISOString() };
@@ -279,8 +283,9 @@ export class SourceService {
   async previewSource(actor: RequestActor, workspaceId: string, input: SourceInput): Promise<{ simulated: true; items: PreviewItem[]; failures: string[] }> {
     await this.knowledgeScope(actor, workspaceId);
     const related = await this.requireRelated(actor, workspaceId, input);
-    if (input.type === "git" && await this.deps.repositorySource?.manages(input.connectorId)) {
-      throw new PlatformConflictError("Repository snapshots require foreground sync of a saved source.");
+    if (input.type === "git" && await this.deps.repositorySource?.manages(input.connectorId) ||
+        input.type === "confluence" && await this.deps.confluenceSource?.manages(input.connectorId)) {
+      throw new PlatformConflictError("Protected snapshots require foreground sync of a saved source.");
     }
     const result = await this.acquire(actor, workspaceId, input);
     const refreshed = await this.requireRelated(actor, workspaceId, input);
@@ -424,8 +429,12 @@ export class SourceService {
     const provider = this.deps.repositorySource;
     const repositoryAcquisition = previous.type === "git" && provider && await provider.manages(previous.connectorId)
       ? await provider.snapshot(previous) : undefined;
-    const acquired = repositoryAcquisition
-      ? { ...repositoryAcquisition,documents: [],notes: [],proofs: await this.requireSourceRead(actor,workspaceId,previous) }
+    const confluence = this.deps.confluenceSource;
+    const confluenceAcquisition = previous.type === "confluence" && confluence && await confluence.manages(previous.connectorId)
+      ? await confluence.snapshot(previous) : undefined;
+    const protectedAcquisition = repositoryAcquisition ?? confluenceAcquisition;
+    const acquired = protectedAcquisition
+      ? { ...protectedAcquisition,documents: [],notes: [],proofs: await this.requireSourceRead(actor,workspaceId,previous) }
       : await this.acquire(actor, workspaceId, previous);
     const snapshots: SourceSnapshot[] = [];
     const currentSnapshots: SourceSnapshot[] = [];
@@ -436,17 +445,21 @@ export class SourceService {
         continue;
       }
       const snapshotId = repositoryAcquisition ? await githubSourceSnapshotId(id,repositoryAcquisition.acquisitionId,item.externalResourceId)
-        : this.deps.ids.next("snapshot");
+        : confluenceAcquisition ? await confluenceSourceSnapshotId(id,confluenceAcquisition.acquisitionId,item.externalResourceId)
+          : this.deps.ids.next("snapshot");
       const snapshot = { ...item, id: snapshotId, workspaceId, sourceId: id, capturedAt: now };
       snapshots.push(snapshot);
       currentSnapshots.push(snapshot);
     }
-    const planned = sourceSyncOutcome(previous,currentSnapshots.map(snapshot => snapshot.id),snapshots.length,acquired.failures,now);
+    const snapshotIds = currentSnapshots.map(snapshot => snapshot.id);
+    const planned = confluenceAcquisition
+      ? confluenceSourceSyncOutcome(previous,[...confluenceAcquisition.priorSnapshotIds,...snapshotIds],confluenceAcquisition,now)
+      : sourceSyncOutcome(previous,snapshotIds,snapshots.length,acquired.failures,now);
     const { updated,outcome } = planned;
     const job = planned.job && { id: this.deps.ids.next("ingestion-job"),...planned.job };
     this.check(await this.deps.transactions.commitSourceSync({ previous, updated, connector, documents: acquired.documents,
       notes: acquired.notes, expectedSnapshotIds: existing.map((item) => item.id), snapshots, job,
-      ...(repositoryAcquisition && { repositoryAcquisition }),
+      ...(repositoryAcquisition && { repositoryAcquisition }), ...(confluenceAcquisition && { confluenceAcquisition }),
       audit: this.syncEvent(actor, workspaceId, id, acquired.failures.length ? "failure" : "success"),
       proof: this.combine(write, ...read, ...acquired.proofs) }, this.deps.clock), "updated");
     return { outcome, source: updated, snapshots, job };

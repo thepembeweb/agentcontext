@@ -7,7 +7,7 @@ import { sameToolVersion } from "./tool-registry";
 
 export async function toolResourceScope(execution: ExecutionRecord, definition: ToolDefinition,
   dirs: { governance: import("./connector-governance").ConnectorGovernance; connectors: CurrentToolConnectors; organisations: OrganisationRepository; workspaces: WorkspaceDirectory;
-    backgroundVersion?: (e: ExecutionRecord) => import("@agentcontext/domain").TriggerVersion | undefined }, protectedProvider?: "aws" | "github" | "jira") {
+    backgroundVersion?: (e: ExecutionRecord) => import("@agentcontext/domain").TriggerVersion | undefined }, protectedProvider?: "aws" | "github" | "jira" | "confluence") {
   const snapshot = execution.compositionSnapshot;
   const tool = snapshot.tools.find(b => sameToolVersion(b.tool, definition));
   const binding = snapshot.connectorBindings.find(c => c.connectorId === tool?.connectorId);
@@ -19,13 +19,13 @@ export async function toolResourceScope(execution: ExecutionRecord, definition: 
       !workspace || workspace.id !== execution.workspaceId || workspace.type !== "agent" || workspace.status !== "active" ||
       workspace.organisationId !== org.id || workspace.connectorAccessMode !== binding.mode) throw new ToolGatewayError("CONNECTOR_MODE");
   if (definition.sideEffect !== "read-only" && binding.mode !== "managed") throw new ToolGatewayError("CONNECTOR_MODE");
-  if (protectedProvider === "jira" && binding.mode !== "independent") throw new ToolGatewayError("CONNECTOR_MODE");
+  if ((protectedProvider === "jira" || protectedProvider === "confluence") && binding.mode !== "independent") throw new ToolGatewayError("CONNECTOR_MODE");
   if (binding.mode === "independent" && !org.connectorPolicy.allowIndependentConnectors) throw new ToolGatewayError("ORGANISATION_POLICY");
   if (!connector || connector.status !== "active" || connector.id !== binding.connectorId) throw new ToolGatewayError("SHARE_UNAVAILABLE");
   if (!matchesConnectorOwner(workspace, connector.ownership)) throw new ToolGatewayError("CONNECTOR_MODE");
   if (connector.provider === "github" && execution.trigger) throw new ToolGatewayError("CONNECTOR_PERMISSION");
   if (protectedProvider ? connector.provider !== protectedProvider || !!execution.trigger ||
-    ((protectedProvider === "github" || protectedProvider === "jira") && dirs.connectors.syntheticConnection(connector.id)) : !dirs.connectors.syntheticConnection(connector.id)) {
+    (protectedProvider !== "aws" && dirs.connectors.syntheticConnection(connector.id)) : !dirs.connectors.syntheticConnection(connector.id)) {
     throw new ToolGatewayError("CONNECTOR_PERMISSION");
   }
   const required = definition.connectorRequirement;

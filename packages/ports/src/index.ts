@@ -120,6 +120,7 @@ export interface SourceSyncCommit {
   expectedSnapshotIds: readonly string[];
   snapshots: readonly SourceSnapshot[];
   repositoryAcquisition?: import("@agentcontext/domain").RepositoryAcquisition;
+  confluenceAcquisition?: import("@agentcontext/domain").ConfluenceAcquisition;
   job: IngestionJob | null;
   audit: AuditEvent;
   proof: AuthorisationWriteProof;
