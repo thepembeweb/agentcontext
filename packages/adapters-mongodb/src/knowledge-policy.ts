@@ -15,7 +15,7 @@ export async function invalidateSelfApprovals(state: IamState,cause: AuditEvent)
     const approval = await r.one("knowledge_approvals",{ reviewId: row.id,invalidatedAt: null,"value.selfApproval": true });
     if (!approval) continue;
     await r.replace("knowledge_approvals",approval.id,approval.revision,{ ...approval,invalidatedAt: cause.timestamp });
-    await r.replace("knowledge_reviews",row.id,row.revision,{ value: { ...row.value,status: "awaiting-review",version: row.value.version+1 } });
+    await r.replace("knowledge_reviews",row.id,row.revision,{ ...row, value: { ...row.value,status: "awaiting-review",version: row.value.version+1 } });
     const a = approval.value;
     await appendAudit(state.tx,{ ...cause,id: fingerprint([cause.id,approval.id]),workspaceId: row.workspaceId,
       resourceType: "publication-review",action: "publication:approval:invalidate",resourceId: row.id,

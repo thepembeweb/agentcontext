@@ -39,6 +39,7 @@ export { currentExecutionPolicy, MongoExecutionApprovals, MongoExecutionPolicies
 export { KnowledgeRequest } from "./knowledge-state";
 export { sealGitHubSource } from "./github-source-acquisition";
 export { resumeConfluenceSource, sealConfluenceSource, type ConfluenceSourceFence } from "./confluence-source-seal";
+export { MongoConfluencePublicationReviews, type SyntheticConfluenceReviewEntitlements } from "./confluence-publication-review";
 export { MongoKnowledgeDocuments } from "./knowledge-documents";
 export { MongoKnowledgeSources, type ManagedSourceFixture } from "./knowledge-sources";
 export { MongoRefinery } from "./knowledge-refinery";

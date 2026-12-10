@@ -14,7 +14,7 @@ export async function installDraft(r: KnowledgeRows, document: KnowledgeDocument
 }
 async function closeOpenReviews(r: KnowledgeRows, documentId: string, status: "superseded" | "archived") {
   const reviews = await r.list("knowledge_reviews",{ "value.documentId": documentId,"value.status": { $in: ["awaiting-review","approved","changes-requested"] } });
-  for (const row of reviews) await r.replace("knowledge_reviews",row.id,row.revision,{ value: { ...row.value,status,version: row.value.version+1 } });
+  for (const row of reviews) await r.replace("knowledge_reviews",row.id,row.revision,{ ...row, value: { ...row.value,status,version: row.value.version+1 } });
 }
 
 export class MongoKnowledgeDocuments implements KnowledgeReader, KnowledgeTransactions {

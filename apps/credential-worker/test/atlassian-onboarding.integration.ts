@@ -2803,6 +2803,7 @@ function confluenceKnowledgeFixture(t: TestFixture, initial: ConfluenceChannel) 
   const { organisationId,workspaceId } = t.f.actor;
   const p = { id: workspaceId };
   let next = 0, confluenceSources = initial;
+  let syntheticConfluenceReviewEntitlements: Parameters<typeof durableKnowledge>[6]["syntheticConfluenceReviewEntitlements"];
   function call(operation: keyof ReturnType<typeof durableKnowledge>["handlers"], params: unknown, body?: unknown,
     credentials = t.proof) {
     const host = durableKnowledge(t.f.runtime,organisationId,t.testClock,{ next: prefix => prefix + "-" + ++next },workspaceId,
@@ -2813,16 +2814,18 @@ function confluenceKnowledgeFixture(t: TestFixture, initial: ConfluenceChannel) 
         if (!session || !account || account.user.status !== "active" ||
             account.credential.credentialVersion !== session.credentialVersion) throw Error("Fixture session unavailable");
         return { user: account.user,sessionId: session.id,deadline: Date.parse(session.expiresAt) };
-      },{ confluenceSources });
+      },{ confluenceSources, ...(syntheticConfluenceReviewEntitlements && { syntheticConfluenceReviewEntitlements }) });
     return host.handlers[operation]!({ params,query: {},contentType: "application/json",clientKey: "confluence-fixture",
-      body: body === undefined ? undefined : JSON.stringify(body),...credentials,trustedOrigin: true,requestId: "confluence-" + ++next });
+      body: body === undefined ? undefined : JSON.stringify(body),...credentials,trustedOrigin: true,requestId: "confluence-" + ++next })
+      .then(async result => { await host.disclose(); return result; });
   }
   async function create(connectorId: string, includeChildren = true) {
     const configuration = { pageUrl: null,space: null,pageId: page.id,includeChildren };
     const result = await call("createSource",p,{ type: "confluence",name: "Fixture source",connectorId,configuration });
     return apiContract.createSource.responses[201].parse(result.body).data;
   }
-  return { call,workspaceId,p,create,setChannel: (next: ConfluenceChannel) => { confluenceSources = next; } };
+  return { call,workspaceId,p,create,setChannel: (next: ConfluenceChannel) => { confluenceSources = next; },
+    setEntitlements: (next: typeof syntheticConfluenceReviewEntitlements) => { syntheticConfluenceReviewEntitlements = next; } };
 }
 
 async function confluenceKnowledgeEnrollment(t: TestFixture, kind: "page" | "page-tree" | "spaces" = "page-tree") {
@@ -3037,10 +3040,10 @@ it("M6.10e commits signed Confluence snapshots through ordinary Knowledge sync a
   } finally { await t.f.close(); }
 },60_000);
 
-it("M6.10e-R01 reaches a protected Confluence publication proposal and reproduces the independent reviewer authority conflict", async () => {
+it("M6.10e-R02 resolves the independent reviewer authority conflict through exact entitled review and canonical publication", async () => {
   const t = await fixture();
   try {
-    const { pin,host } = await confluenceKnowledgeEnrollment(t,"page");
+    const { pin,host,service } = await confluenceKnowledgeEnrollment(t,"page");
     confluenceFixture(t);
     const { p,call } = host;
     const other = { sessionToken: "synthetic-reviewer-session-token-000000000001",
@@ -3102,12 +3105,160 @@ it("M6.10e-R01 reaches a protected Confluence publication proposal and reproduce
     expect(apiContract.searchKnowledge.responses[200].parse(unpublished.body).data).toEqual([]);
     await expect(call("searchKnowledge",p,search,other)).rejects.toBeInstanceOf(PlatformNotFoundError);
     await expect(call("searchKnowledge",{ id: "another-workspace" },search)).rejects.toBeInstanceOf(AuthorisationDeniedError);
-    await t.f.db.collection("knowledge_snapshots").updateOne({ id: snapshot.id },{ $set: { "value.content": "Mismatched evidence" } });
-    await expect(call("publishReview",reviewParams,version)).rejects.toBeInstanceOf(PlatformNotFoundError);
     expect(await t.f.db.collection("knowledge_approvals").countDocuments()).toBe(0);
     expect(await t.f.db.collection("knowledge_publications").countDocuments()).toBe(0);
+
+    const scope = { organisationId: t.f.actor.organisationId, workspaceId: t.f.actor.workspaceId };
+    const reviewerId = t.f.second.principalId;
+    const expires = () => new Date(t.testClock.now().getTime() + 60_000).toISOString();
+    const assign = async (expectedVersion: number, expiresAt = expires()) => apiContract.authorizePublicationReviewer.responses[200].parse(
+      (await call("authorizePublicationReviewer", reviewParams, { expectedVersion, reviewerId, expiresAt })).body).data;
+    const queue = async (credentials = t.proof) => apiContract.listPublicationReviews.responses[200].parse(
+      (await call("listPublicationReviews", p, undefined, credentials)).body).data;
+    const view = () => call("getProtectedPublicationProjection", reviewParams, undefined, other);
+    const approve = async (expectedVersion: number) => apiContract.approvePublicationReview.responses[200].parse(
+      (await call("approvePublicationReview", reviewParams, { expectedVersion }, other)).body).data;
+    const revoke = async (expectedVersion: number) => apiContract.revokePublicationReviewer.responses[200].parse(
+      (await call("revokePublicationReviewer", reviewParams, { expectedVersion })).body).data;
+    const docs = t.f.db.collection("knowledge_documents");
+    const jobs = t.f.db.collection("knowledge_jobs");
+    const now = () => t.testClock.now().getTime();
+    const proofRows = t.f.db.collection("synthetic_confluence_review_entitlements");
+    await proofRows.insertOne({ ...scope, id: "provider-content-entitlement", version: 1, reviewId: review.id, reviewerId,
+      validUntil: now() + 600_000, purpose: "publication-review", active: true, fence: 0,
+      binding: fingerprint([scope, review.id, document.id, collection.id, (await docs.findOne({ id: document.id }))!.value.refinerySource,
+        job.jobId, (await jobs.findOne({ id: job.jobId }))!.bindingVersion, revisions[0]!.id, review.authorId, revisions[0]!.contentHash,
+        pin.id, [[snapshot.id, stored!.bindingVersion, snapshot.externalRevision, snapshot.contentHash, stored!.confluenceAcquisition.signature]]])
+    });
+    host.setEntitlements(async (tx, query) => {
+      const evidence = await tx.collection("synthetic_confluence_review_entitlements").updateAndRead(
+        { ...query, active: true }, { $inc: { fence: 1 } });
+      return evidence ? { id: evidence.id, version: evidence.version, validUntil: evidence.validUntil } : null;
+    });
+
+    await proofRows.updateOne({ id: "provider-content-entitlement" }, { $set: { active: false } });
+    await expect(assign(review.version)).rejects.toThrow("entitlement is unavailable");
+    await expect(view()).rejects.toBeInstanceOf(PlatformNotFoundError);
+    expect(await queue(other)).toEqual([]);
+    await proofRows.updateOne({ id: "provider-content-entitlement" }, { $set: { active: true } });
+    await expect(call("authorizePublicationReviewer", reviewParams, { ...version, reviewerId, expiresAt: expires() }, other))
+      .rejects.toBeInstanceOf(PlatformNotFoundError);
+    await expect(call("authorizePublicationReviewer", reviewParams, { ...version, reviewerId: review.authorId, expiresAt: expires() }))
+      .rejects.toThrow("cannot be assigned");
+    const short = await assign(review.version, new Date(now() + 500).toISOString());
+    t.advance(500);
+    await expect(view()).rejects.toBeInstanceOf(PlatformNotFoundError);
+    await expect(approve(short.version)).rejects.toBeInstanceOf(PlatformNotFoundError);
+    expect((await queue())[0]?.protectedReview?.status).toBe("expired");
+
+    const active = await assign(short.version);
+    await t.f.runtime.transaction("fixture-deny-protected-review", async tx => {
+      const iam = new IamState(tx, scope.organisationId);
+      await iam.insert("iam_grants", { ...scope, schemaVersion: 1, id: "review-connector-deny", value: {
+        id: "review-connector-deny", workspaceId: p.id, subjectType: "user", subjectId: reviewerId,
+        resourceType: "connector", resourceId: pin.id, actions: ["connector:read"], effect: "deny",
+        createdBy: review.authorId, createdAt: t.testClock.now().toISOString(), expiresAt: null } });
+      await iam.fence(await iam.revision(), true);
+    });
+    await expect(view()).rejects.toBeInstanceOf(PlatformNotFoundError);
+    await t.f.runtime.transaction("fixture-clear-protected-review-deny", async tx => {
+      const iam = new IamState(tx, scope.organisationId);
+      await tx.collection("iam_grants").deleteOne({ ...scope, id: "review-connector-deny" });
+      await iam.fence(await iam.revision(), true);
+    });
+    const projection = apiContract.getProtectedPublicationProjection.responses[200].parse((await view()).body).data;
+    expect(projection).toMatchObject({ markdown: revisions[0]!.markdown, review: { id: review.id, revisionId: review.revisionId } });
+    expect(await queue(other)).toMatchObject([{ id: review.id, protectedReview: { reviewerId, status: "active", canReview: true } }]);
+    await expect(call("getProtectedPublicationProjection", { ...reviewParams, id: "another-workspace" }, undefined, other))
+      .rejects.toMatchObject({ code: "not_found" });
+    await expect(call("getDocument", dp, undefined, other)).rejects.toBeInstanceOf(PlatformNotFoundError);
+    await expect(call("listSourceSnapshots", sp, undefined, other)).rejects.toBeInstanceOf(PlatformNotFoundError);
+    await expect(call("syncSource", sp, {}, other)).rejects.toBeInstanceOf(PlatformNotFoundError);
+    const reviewerAuthority = await service.authenticate(scope.organisationId, scope.workspaceId, other);
+    const providerRequests = t.send.mock.calls.length;
+    await expect(reviewerAuthority.operational!.binding({ id: pin.id })).rejects.toMatchObject({ code: "not_found" });
+    expect(t.send.mock.calls).toHaveLength(providerRequests);
+
+    await t.f.db.collection("knowledge_snapshots").updateOne({ id: snapshot.id }, { $set: { "value.content": "Mismatched evidence" } });
+    await expect(view()).rejects.toBeInstanceOf(PlatformNotFoundError);
+    await t.f.db.collection("knowledge_snapshots").updateOne({ id: snapshot.id }, { $set: { "value.content": snapshot.content } });
+
+    // Both mutations use the same immutable proposal and expected version. Exactly one can commit.
+    const [racingApproval, racingRevocation] = await Promise.allSettled([approve(active.version), revoke(active.version)]);
+    expect([racingApproval, racingRevocation].filter(result => result.status === "fulfilled")).toHaveLength(1);
+    let revoked;
+    if (racingApproval.status === "fulfilled") {
+      revoked = await revoke(racingApproval.value.version);
+      await expect(call("publishReview", reviewParams, { expectedVersion: revoked.version })).rejects.toThrow("returned to awaiting review");
+      revoked = (await queue())[0]!;
+    } else {
+      if (racingRevocation.status !== "fulfilled") throw racingRevocation.reason;
+      revoked = racingRevocation.value;
+    }
+    await expect(view()).rejects.toBeInstanceOf(PlatformNotFoundError);
+    expect(await t.f.db.collection("knowledge_approvals").countDocuments({ invalidatedAt: null })).toBe(0);
+
+    let current = await assign(revoked.version);
+    let accepted = await approve(current.version);
+    await expect(call("publishReview", reviewParams, { expectedVersion: accepted.version }, other)).rejects.toBeInstanceOf(PlatformNotFoundError);
+    const withdrawn = await revoke(accepted.version);
+    await expect(call("publishReview", reviewParams, { expectedVersion: withdrawn.version })).rejects.toThrow("returned to awaiting review");
+    current = (await queue())[0]!;
+    expect(current).toMatchObject({ status: "awaiting-review", approvals: expect.arrayContaining([{ ...accepted.approvals.at(-1), invalidatedAt: expect.any(String) }]) });
+    current = await assign(current.version);
+    accepted = await approve(current.version);
+    const published = apiContract.publishReview.responses[200].parse((await call("publishReview", reviewParams,
+      { expectedVersion: accepted.version })).body).data;
+    expect(published.status).toBe("published");
+    expect(await docs.findOne({ id: document.id })).toMatchObject({ value: { searchableRevisionId: review.revisionId } });
+    const results = apiContract.searchKnowledge.responses[200].parse((await call("searchKnowledge", p, search)).body).data;
+    const citation = results.map(item => item.citation).find(item => item.provenance.some(entry => entry.referenceId === snapshot.id));
+    expect(citation).toBeDefined();
+    const cp = { ...dp, revisionId: review.revisionId, chunkId: citation!.chunkId };
+    const exact = apiContract.getCitation.responses[200].parse((await call("getCitation", cp)).body).data;
+    expect(exact).toEqual(citation);
+    expect(exact.provenance).toContainEqual({ type: "source", referenceId: snapshot.id });
+    expect(snapshot.sourceLocator).toBe(`confluence:${cloudId}:page:${page.id}`);
+    await expect(call("searchKnowledge", p, search, other)).rejects.toBeInstanceOf(PlatformNotFoundError);
+    await expect(call("getCitation", cp, undefined, other)).rejects.toBeInstanceOf(PlatformNotFoundError);
+    await expect(view()).rejects.toBeInstanceOf(PlatformNotFoundError);
+    const nextDraft = apiContract.saveDocument.responses[200].parse((await call("saveDocument", dp, {
+      title: document.title, slug: document.slug, description: document.description, tags: document.tags,
+      expectedRevisionId: review.revisionId, markdown: revisions[0]!.markdown + "\n\nNew information",
+      changeSummary: "Updated immutable content"
+    })).body).data;
+    const replacement = apiContract.submitPublicationReview.responses[201].parse((await call("submitPublicationReview", dp, {
+      expectedRevisionId: nextDraft.currentDraftRevisionId
+    })).body).data;
+    const nextReview = { ...p, reviewId: replacement.id };
+    await expect(call("getProtectedPublicationProjection", nextReview, undefined, other)).rejects.toBeInstanceOf(PlatformNotFoundError);
+    await expect(call("authorizePublicationReviewer", nextReview, { reviewerId, expectedVersion: replacement.version, expiresAt: expires() }))
+      .rejects.toThrow("entitlement is unavailable");
+    const replacementRevision = apiContract.listDocumentRevisions.responses[200].parse(
+      (await call("listDocumentRevisions", dp)).body).data.find(item => item.id === replacement.revisionId)!;
+    await proofRows.updateOne({ id: "provider-content-entitlement" }, {
+      $set: { reviewId: replacement.id, binding: fingerprint([scope, replacement.id, document.id, collection.id, document.refinerySource,
+        job.jobId, (await jobs.findOne({ id: job.jobId }))!.bindingVersion, replacementRevision.id, review.authorId,
+        replacementRevision.contentHash, pin.id, [[snapshot.id, stored!.bindingVersion, snapshot.externalRevision,
+          snapshot.contentHash, stored!.confluenceAcquisition.signature]]]) },
+      $inc: { version: 1 }
+    });
+    const replacementAssigned = apiContract.authorizePublicationReviewer.responses[200].parse((await call("authorizePublicationReviewer",
+      nextReview, { reviewerId, expectedVersion: replacement.version, expiresAt: expires() })).body).data;
+    const rejection = apiContract.requestPublicationChanges.responses[200].parse((await call("requestPublicationChanges", nextReview,
+      { expectedVersion: replacementAssigned.version, message: "Review the added information." }, other)).body).data;
+    expect(rejection).toMatchObject({ status: "changes-requested", changeRequest: { requestedBy: reviewerId } });
+    await expect(call("publishReview", nextReview, { expectedVersion: rejection.version })).rejects.toThrow("Revision is not approved");
+    expect(apiContract.getCitation.responses[200].parse((await call("getCitation", cp)).body).data).toEqual(exact);
+    await t.f.runtime.transaction("fixture-withdraw-consumer", async tx => {
+      const iam = new IamState(tx, scope.organisationId);
+      await tx.collection("iam_memberships").updateOne({ ...scope, userId: review.authorId }, { $set: { status: "removed" } });
+      await iam.fence(await iam.revision(), true);
+    });
+    await expect(call("getCitation", cp)).rejects.toBeInstanceOf(PlatformNotFoundError);
+    expect(await t.f.db.collection("knowledge_snapshots").countDocuments({ id: snapshot.id })).toBe(1);
   } finally { await t.f.close(); }
-},90_000);
+},240_000);
 
 it("M6.10e-R01 preserves exact Confluence snapshot provenance and withholds tampered or locally revoked history", async () => {
   const t = await fixture();

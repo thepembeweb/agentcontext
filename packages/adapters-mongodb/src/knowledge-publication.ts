@@ -4,6 +4,7 @@ import { KnowledgeChunkDto } from "@agentcontext/contracts";
 import type { AuthorisationWriteProof as Proof, PublicationCommit, PublicationDirectory, PublicationTransactions, RetrievalDirectory } from "@agentcontext/ports";
 import { KnowledgeRequest, KnowledgeRows, requireState, retainGeneration, same } from "./knowledge-state";
 import { fingerprint, type Row } from "./schema";
+import type { MongoConfluencePublicationReviews } from "./confluence-publication-review";
 
 async function review(r: KnowledgeRows,row: Row<"knowledge_reviews">): Promise<PublicationReview> {
   const approvals = (await r.list("knowledge_approvals",{ reviewId: row.id })).sort((a,b) => a.ordinal-b.ordinal)
@@ -13,7 +14,8 @@ async function review(r: KnowledgeRows,row: Row<"knowledge_reviews">): Promise<P
 
 export class MongoPublication implements PublicationDirectory, PublicationTransactions, RetrievalDirectory {
   readonly resumableIndexing = true;
-  constructor(protected readonly request: KnowledgeRequest,private readonly failIndex?: () => boolean) {}
+  constructor(protected readonly request: KnowledgeRequest,private readonly failIndex?: () => boolean,
+    private readonly protectedReviews?: MongoConfluencePublicationReviews) {}
   listReviews(ws: string) { return this.request.read(ws,async r => {
     const reviews: PublicationReview[] = [];
     for (const row of await r.list("knowledge_reviews",{})) reviews.push(await review(r,row));
@@ -52,7 +54,21 @@ export class MongoPublication implements PublicationDirectory, PublicationTransa
         same(stored && await review(r,stored),prior) && validPublicationTransition(c,org.publicationPolicy.requireIndependentReview ?
           "require-independent-reviewer" : workspace.publicationPolicy,member ? member.role : null));
       const { approvals,...metadata } = next;
-      if (prior && stored) await r.replace("knowledge_reviews",next.id,stored.revision,{ value: metadata });
+      const approvalAuthority = (c.audit.action === "publication:publish" ? prior : next)?.approvals.at(-1)?.reviewAuthorizationId;
+      if (c.audit.action === "publication:approve" || c.audit.action === "publication:publish") {
+        requireState(approvalAuthority === c.reviewAuthorizationId);
+      }
+      if (stored?.authorization && ["publication:approve", "publication:publish", "publication:changes-requested"].includes(c.audit.action)) {
+        requireState(c.reviewAuthorizationId === stored.authorization.id);
+      }
+      if (c.reviewAuthorizationId) {
+        requireState(prior && stored?.authorization?.id === c.reviewAuthorizationId &&
+          stored.authorization.reviewerId === (c.audit.action === "publication:publish" ? reviewer : c.audit.actorId));
+        requireState(this.protectedReviews);
+        await this.protectedReviews.assertCurrent(r,prior,c.reviewAuthorizationId);
+      }
+      if (prior && stored) await r.replace("knowledge_reviews",next.id,stored.revision,{ value: metadata,
+        ...(stored.authorization && { authorization: stored.authorization }) });
       else await r.insert("knowledge_reviews",{ id: next.id,value: metadata });
       if (c.audit.action === "publication:approve") {
         const approval = approvals.at(-1)!;

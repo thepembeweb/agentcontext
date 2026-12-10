@@ -44,7 +44,7 @@ export class MongoAtlassianRefresh {
       ...this.configuration, fence: { $lt: Number.MAX_SAFE_INTEGER }
     }, { $inc: { fence: 1 } });
     if (!result.modifiedCount) fail("conflict");
-    await this.grants.fence(tx, grant);
+    await this.grants.fence(tx, grant, this.database);
   }
 
   async current(tx: TransactionContext, generation: string, previous: SecretReference) {

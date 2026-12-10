@@ -24,6 +24,32 @@ export function publicationOperations(service: () => Promise<PublicationService>
       if (!params.success || !body.success) return invalid();
       return { status: 201, body: { data: await (await service()).submit(user, params.data.id, params.data.documentId, body.data.expectedRevisionId) } };
     },
+    getProtectedPublicationProjection: async (request) => {
+      const { pathParams, responses } = apiContract.getProtectedPublicationProjection;
+      const params = pathParams.safeParse(request.params);
+      if (!params.success) return invalid();
+      const user = await actor(request, await authentication(), false);
+      const projection = await (await service()).projection(user, params.data.id, params.data.reviewId);
+      return { status: 200, body: responses[200].parse({ data: projection }) };
+    },
+    authorizePublicationReviewer: async (request) => {
+      const contract = apiContract.authorizePublicationReviewer;
+      const user = await actor(request, await authentication(), true);
+      const params = contract.pathParams.safeParse(request.params);
+      const body = contract.body.safeParse(parseBody(request.body));
+      if (!params.success || !body.success) return invalid();
+      const data = await (await service()).authorizeReviewer(user, params.data.id, params.data.reviewId, body.data);
+      return { status: 200, body: contract.responses[200].parse({ data }) };
+    },
+    revokePublicationReviewer: async (request) => {
+      const contract = apiContract.revokePublicationReviewer;
+      const user = await actor(request, await authentication(), true);
+      const params = contract.pathParams.safeParse(request.params);
+      const body = contract.body.safeParse(parseBody(request.body));
+      if (!params.success || !body.success) return invalid();
+      const data = await (await service()).revokeReviewer(user, params.data.id, params.data.reviewId, body.data.expectedVersion);
+      return { status: 200, body: contract.responses[200].parse({ data }) };
+    },
     requestPublicationChanges: async (request) => {
       const user = await actor(request, await authentication(), true);
       const params = apiContract.requestPublicationChanges.pathParams.safeParse(request.params);
@@ -60,5 +86,6 @@ export function publicationOperations(service: () => Promise<PublicationService>
       return { status: 200, body: { data: publication } };
     }
   } satisfies Record<"listPublicationReviews" | "listDocumentPublications" | "submitPublicationReview" | "requestPublicationChanges" |
-    "approvePublicationReview" | "publishReview" | "archivePublication" | "retryPublicationIndexing", Handler>;
+    "approvePublicationReview" | "publishReview" | "archivePublication" | "retryPublicationIndexing" |
+    "getProtectedPublicationProjection" | "authorizePublicationReviewer" | "revokePublicationReviewer", Handler>;
 }

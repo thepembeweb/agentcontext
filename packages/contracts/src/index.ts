@@ -62,6 +62,7 @@ import {
   RefineryConversionInput,
   PublicationReviewResponse, PublicationReviewsResponse, PublicationsResponse, SubmitPublicationReviewInput,
   PublicationReviewVersionInput, PublicationChangeRequestInput, PublicationResponse,
+  AuthorizePublicationReviewerInput, ProtectedPublicationProjectionResponse,
   RetrievalInput, RetrievalResponse,
   KnowledgeCitationResponse,
   KnowledgeFreshnessResponse,
@@ -347,6 +348,20 @@ const publicationContract = c.router({
   submitPublicationReview: {
     method: "POST", path: "/api/v1/workspaces/:id/documents/:documentId/review", pathParams: DocumentParams, body: SubmitPublicationReviewInput,
     responses: { 201: PublicationReviewResponse, ...knowledgeErrors }, summary: "Submit an immutable document revision for review"
+  },
+  getProtectedPublicationProjection: {
+    method: "GET", path: "/api/v1/workspaces/:id/publication-reviews/:reviewId/projection", pathParams: PublicationReviewParams,
+    responses: { 200: ProtectedPublicationProjectionResponse, ...knowledgeErrors }, summary: "Read the exact protected revision assigned for review"
+  },
+  authorizePublicationReviewer: {
+    method: "POST", path: "/api/v1/workspaces/:id/publication-reviews/:reviewId/authorize", pathParams: PublicationReviewParams,
+    body: AuthorizePublicationReviewerInput, responses: { 200: PublicationReviewResponse, ...knowledgeErrors },
+    summary: "Authorize a named reviewer with current content entitlement"
+  },
+  revokePublicationReviewer: {
+    method: "POST", path: "/api/v1/workspaces/:id/publication-reviews/:reviewId/revoke", pathParams: PublicationReviewParams,
+    body: PublicationReviewVersionInput, responses: { 200: PublicationReviewResponse, ...knowledgeErrors },
+    summary: "Revoke the assigned protected review authorization"
   },
   requestPublicationChanges: {
     method: "POST", path: "/api/v1/workspaces/:id/publication-reviews/:reviewId/request-changes",

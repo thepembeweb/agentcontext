@@ -98,6 +98,40 @@ test("submits, approves, publishes and archives a document revision", async ({ p
   await page.getByRole("button", { name: "Collections", exact: true }).click();
 });
 
+test("clears the exact assigned publication projection after review withdrawal", async ({ page }, testInfo) => {
+  test.skip(testInfo.project.name !== "simulated", "This browser fixture exercises HTTP response handling");
+  const base = "**/workspaces/workspace-checkout/publication-reviews";
+  const review = {
+    id: "protected-review", workspaceId: "workspace-checkout", documentId: "protected-document", revisionId: "immutable-revision",
+    authorId: "fixture-author", submittedBy: "fixture-author", submittedAt: "2026-01-01T00:00:00.000Z",
+    status: "awaiting-review", changeRequest: null, approvals: [], version: 2
+  };
+  const expiresAt = "2099-01-01T00:00:00.000Z";
+  let withdrawn = false;
+  await page.route(base, route => route.fulfill({ json: { data: withdrawn ? [] : [{ ...review, protectedReview: {
+    reviewerId: "fixture-reviewer", expiresAt, status: "active", canManage: false, canReview: true
+  } }] } }));
+  await page.route(base + "/protected-review/projection", route => !withdrawn
+    ? route.fulfill({ json: { data: { review, expiresAt, markdown: "Exact protected review fixture" } } })
+    : route.fulfill({ status: 404, json: { code: "NOT_FOUND", message: "Review not found", requestId: "review-withdrawn" } }));
+  await page.goto("/");
+  await waitForAppReady(page, testInfo.project.name);
+  await page.getByLabel("Email").fill("maya@example.test");
+  await page.getByLabel("Password", { exact: true }).fill("Synthetic-demo-password-2026!");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await page.getByRole("combobox", { name: "Workspace", exact: true }).selectOption("workspace-checkout");
+  await page.getByRole("button", { name: "Collections", exact: true }).click();
+  const assigned = page.getByRole("heading", { name: "Assigned publication review" });
+  await expect(assigned).toBeVisible();
+  await page.getByRole("button", { name: "Open assigned revision" }).click();
+  const protectedText = page.getByText("Exact protected review fixture", { exact: true });
+  await expect(protectedText).toBeVisible();
+  await expect(page.getByRole("button", { name: "Approve revision" })).toBeEnabled();
+  withdrawn = true;
+  await expect(protectedText).toHaveCount(0);
+  await expect(assigned).toHaveCount(0);
+});
+
 test("manages simulated connectors and source access", async ({ page }, testInfo) => {
   await page.goto("/");
   await waitForAppReady(page, testInfo.project.name);

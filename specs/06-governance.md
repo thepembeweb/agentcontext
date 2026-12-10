@@ -1,4 +1,8 @@
 # Governance and IAM specification
+## Protected publication decisions
+
+A currently eligible issuer can assign or revoke a named independent reviewer for one immutable Confluence proposal. Current content entitlement, inherited policy and exact provenance apply at disclosure, decision and publication. Canonical approval invalidation preserves review history after authority withdrawal. [ADR 009](../docs/adr/009-governed-knowledge-publication-review-authority.md)
+
 ## Identity
 Self-managed MongoDB schema in real mode; in-memory in simulated. Users, credentials, sessions, organisation, workspace memberships, resource grants, tool policies, approval requests and audit events. No public signup or hosted IdP. Bootstrap first owner through CLI with interactive password; demo seed credentials explicitly synthetic. Owner invites existing account or creates temporary password displayed once; force change, expiry, revoke sessions. Argon2id password hashing, opaque random session tokens stored hashed, secure HttpOnly SameSite cookies, CSRF protection for mutations, rate limiting and generic login errors. Local HTTP exception only for localhost development. Owner API for managing organisation owners later; prevent last-owner removal.
 ## Authorisation
