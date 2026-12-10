@@ -5,6 +5,16 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+    inputs:
+      suite:
+        description: Legacy validation scope
+        type: choice
+        default: full
+        options: [full, offline, mongodb, secret-management]
+      candidate_sha:
+        description: Expected full SHA of the dispatch ref
+        type: string
+        required: false
 
 # Keep the existing full CI while measuring the replacement.
 permissions:
@@ -15,7 +25,63 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  mode:
+    name: Legacy validation scope
+    runs-on: ubuntu-24.04
+    permissions: {}
+    outputs:
+      defer: ${{ steps.scope.outputs.defer }}
+      suite: ${{ steps.scope.outputs.suite }}
+    steps:
+      - id: scope
+        shell: bash
+        env:
+          VALIDATION_MODE: ${{ vars.CI_VALIDATION_MODE }}
+          REQUESTED_SUITE: ${{ inputs.suite }}
+          REQUESTED_SHA: ${{ inputs.candidate_sha }}
+        run: |
+          node --input-type=module <<'NODE'
+          import { appendFileSync, readFileSync } from "node:fs";
+
+          const env = process.env;
+          const event = JSON.parse(readFileSync(env.GITHUB_EVENT_PATH, "utf8"));
+          const pull = event.pull_request;
+          const manual = env.GITHUB_EVENT_NAME === "workflow_dispatch";
+          const candidate = pull?.head?.sha ?? env.GITHUB_SHA;
+          const suite = manual ? env.REQUESTED_SUITE || "full" : "full";
+          if (!["full", "offline", "mongodb", "secret-management"].includes(suite)) {
+            throw new Error("Unknown legacy validation suite");
+          }
+          if (manual && env.REQUESTED_SHA && env.REQUESTED_SHA !== candidate) {
+            throw new Error("Dispatch ref does not resolve to the requested exact candidate");
+          }
+
+          const optedInPull = env.GITHUB_EVENT_NAME === "pull_request" &&
+            pull?.base?.ref === "main" && pull?.head?.repo?.full_name === env.GITHUB_REPOSITORY &&
+            pull?.labels?.some(label => label.name === "ci:eng-002");
+          const mainPush = env.GITHUB_EVENT_NAME === "push" &&
+            env.GITHUB_REF === "refs/heads/main" && event.forced === false && event.created === false;
+          const defer = env.VALIDATION_MODE === "accelerated-pilot" && Boolean(optedInPull || mainPush);
+          if (env.VALIDATION_MODE && !["standard", "accelerated-pilot"].includes(env.VALIDATION_MODE)) {
+            console.warn("::warning::Unknown CI_VALIDATION_MODE. Using standard validation.");
+          }
+
+          appendFileSync(env.GITHUB_OUTPUT, "defer=" + defer + "\nsuite=" + suite + "\n");
+          const summary = [
+            "## Legacy validation scope",
+            "",
+            "- Candidate: " + candidate,
+            "- Requested legacy suite: " + suite,
+            defer
+              ? "- **ENG-002 deferred hosted validation.** Browser, queue and Atlas Local integration, and provider-specific compatibility suites were deferred. Record each obligation in the ENG-002 register. Legacy full validation is incomplete."
+              : "- **Standard validation.** Results apply to the requested scope."
+          ];
+          appendFileSync(env.GITHUB_STEP_SUMMARY, summary.join("\n") + "\n");
+          NODE
+
   offline:
+    needs: mode
+    if: needs.mode.outputs.suite == 'full' || needs.mode.outputs.suite == 'offline'
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
@@ -52,9 +118,12 @@ jobs:
       - run: pnpm check:openapi
       - run: pnpm build --concurrency=2
       - run: pnpm test:integration:tasks:live plan
-      - run: pnpm --filter @agentcontext/web exec playwright install --with-deps chromium
-      - run: pnpm test:e2e:mock
-      - run: pnpm test:e2e:simulated
+      - if: needs.mode.outputs.defer != 'true'
+        run: pnpm --filter @agentcontext/web exec playwright install --with-deps chromium
+      - if: needs.mode.outputs.defer != 'true'
+        run: pnpm test:e2e:mock
+      - if: needs.mode.outputs.defer != 'true'
+        run: pnpm test:e2e:simulated
       - name: Retain failed browser evidence
         if: failure()
         uses: actions/upload-artifact@v4
@@ -65,8 +134,15 @@ jobs:
             apps/web/test-results/**/trace.zip
           if-no-files-found: ignore
           retention-days: 3
+      - name: Report ENG-002 deferred legacy validation
+        if: needs.mode.outputs.defer == 'true'
+        run: |
+          echo "::error::Mock and simulated browser suites deferred under ENG-002. Full validation is incomplete."
+          exit 1
 
   mongodb:
+    needs: mode
+    if: needs.mode.outputs.suite == 'full' || needs.mode.outputs.suite == 'mongodb'
     runs-on: ubuntu-24.04
     env:
       AGENTCONTEXT_MONGO_TEST: local-replica
@@ -99,19 +175,30 @@ jobs:
       - run: pnpm test:execution:mongodb
       - run: pnpm test:knowledge:mongodb
       - run: pnpm check:queue:infra
-      - run: docker compose -f compose.queue.yml up -d --wait --wait-timeout 120 queue
-      - run: pnpm test:queue:integration
-      - if: always()
+      - if: needs.mode.outputs.defer != 'true'
+        run: docker compose -f compose.queue.yml up -d --wait --wait-timeout 120 queue
+      - if: needs.mode.outputs.defer != 'true'
+        run: pnpm test:queue:integration
+      - if: always() && needs.mode.outputs.defer != 'true'
         run: docker compose -f compose.queue.yml down
       - run: pnpm test:retrieval:conformance
-      - run: docker compose -f compose.retrieval.yml up -d --wait --wait-timeout 180
-      - run: pnpm test:retrieval:mongodb
-      - if: always()
+      - if: needs.mode.outputs.defer != 'true'
+        run: docker compose -f compose.retrieval.yml up -d --wait --wait-timeout 180
+      - if: needs.mode.outputs.defer != 'true'
+        run: pnpm test:retrieval:mongodb
+      - if: always() && needs.mode.outputs.defer != 'true'
         run: docker compose -f compose.retrieval.yml down -v
       - if: always()
         run: docker compose -f compose.mongodb.yml down
+      - name: Report ENG-002 deferred legacy validation
+        if: needs.mode.outputs.defer == 'true'
+        run: |
+          echo "::error::Queue and Atlas Local retrieval integration deferred under ENG-002. Full validation is incomplete."
+          exit 1
 
   secret-management:
+    needs: mode
+    if: needs.mode.outputs.suite == 'full' || needs.mode.outputs.suite == 'secret-management'
     runs-on: ubuntu-24.04
     env:
       AGENTCONTEXT_MONGO_TEST: local-replica
@@ -145,27 +232,42 @@ jobs:
         run: docker compose -f compose.secrets.yml up -d --force-recreate --wait --wait-timeout 150 mongodb secrets
       - run: pnpm test:secrets:provider
       - name: Start fresh credential services for onboarding compatibility
+        if: needs.mode.outputs.defer != 'true'
         run: docker compose -f compose.secrets.yml up -d --force-recreate --wait --wait-timeout 150 mongodb secrets
-      - run: pnpm test:github:onboarding
-      - run: pnpm test:aws:setup:providers
+      - if: needs.mode.outputs.defer != 'true'
+        run: pnpm test:github:onboarding
+      - if: needs.mode.outputs.defer != 'true'
+        run: pnpm test:aws:setup:providers
       - name: Start fresh credential services for Atlassian onboarding
+        if: needs.mode.outputs.defer != 'true'
         run: docker compose -f compose.secrets.yml up -d --force-recreate --wait --wait-timeout 150 mongodb secrets
-      - run: pnpm test:atlassian:onboarding
+      - if: needs.mode.outputs.defer != 'true'
+        run: pnpm test:atlassian:onboarding
       - name: Start fresh credential services for GitHub credentials
+        if: needs.mode.outputs.defer != 'true'
         run: docker compose -f compose.secrets.yml up -d --force-recreate --wait --wait-timeout 150 mongodb secrets
-      - run: pnpm test:github:credentials
+      - if: needs.mode.outputs.defer != 'true'
+        run: pnpm test:github:credentials
       - name: Start fresh credential services for GitHub reads
+        if: needs.mode.outputs.defer != 'true'
         run: docker compose -f compose.secrets.yml up -d --force-recreate --wait --wait-timeout 150 mongodb secrets
-      - run: pnpm test:github:reads:providers
+      - if: needs.mode.outputs.defer != 'true'
+        run: pnpm test:github:reads:providers
       - name: Start fresh credential services for AWS verification
+        if: needs.mode.outputs.defer != 'true'
         run: docker compose -f compose.secrets.yml up -d --force-recreate --wait --wait-timeout 150 mongodb secrets
-      - run: pnpm test:aws:verify:providers
+      - if: needs.mode.outputs.defer != 'true'
+        run: pnpm test:aws:verify:providers
       - name: Start fresh credential services for AWS STS sessions
+        if: needs.mode.outputs.defer != 'true'
         run: docker compose -f compose.secrets.yml up -d --force-recreate --wait --wait-timeout 150 mongodb secrets
-      - run: pnpm test:aws:credentials:providers
+      - if: needs.mode.outputs.defer != 'true'
+        run: pnpm test:aws:credentials:providers
       - name: Start fresh credential services for AWS SDK tools
+        if: needs.mode.outputs.defer != 'true'
         run: docker compose -f compose.secrets.yml up -d --force-recreate --wait --wait-timeout 150 mongodb secrets
-      - run: pnpm test:aws:tools:providers
+      - if: needs.mode.outputs.defer != 'true'
+        run: pnpm test:aws:tools:providers
       - run: pnpm test:secrets:isolation
       - name: Collect credential service diagnostics
         if: failure()
@@ -186,3 +288,8 @@ jobs:
           retention-days: 3
       - if: always()
         run: docker compose -f compose.secrets.yml down
+      - name: Report ENG-002 deferred legacy validation
+        if: needs.mode.outputs.defer == 'true'
+        run: |
+          echo "::error::Provider-specific compatibility suites deferred under ENG-002. Full validation is incomplete."
+          exit 1

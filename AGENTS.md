@@ -10,3 +10,4 @@ Copy of canonical persistent instructions in `specs/09-copilot-instructions.md`.
 - Validate transport inputs and outputs.
 - Do not add real cloud, database, model, or credential fallbacks.
 - Use strict TypeScript and preserve existing code.
+- Follow standard ENG-001 validation unless the owner has activated [ENG-002](docs/engineering/eng-002-temporary-accelerated-pilot-delivery.md) for the assigned package. Record deferred runs, keep security evidence and obtain independent review and explicit merge authorization.
