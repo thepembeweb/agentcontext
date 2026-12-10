@@ -16,6 +16,8 @@ Import checkout Confluence page; refine missing context via interview; approve a
 ## Backlog
 Additional AWS agents and Scouts, FinOps, Jira/Confluence templates, advanced artifact sharing, GraphRAG extraction, programmatic tool execution sandbox, advanced evals and live model quality. Keep behaviors deferred. Prioritise vertical slices over catalog breadth.
 
+Restoration of standard ENG-001 CI at the start of M7.8 is required under [ENG-002](../docs/engineering/eng-002-temporary-accelerated-pilot-delivery.md). M7.8 cannot pass while accelerated mode is active or integrated validation obligations remain open.
+
 ## AWS connector V1 delivery
 M3 simulated shared connector and Lambda tools; M4 policy/audit; M5 Scout reuse; M6 live CloudFormation/STS/SDK and durable configuration; M7 mandatory isolation and controlled pilot validation; M8 comprehensive production hardening. M2 includes workspace connector mode and simulated shared/local knowledge connectors. See [AWS connector V1](11-aws-connector-v1.md).
 

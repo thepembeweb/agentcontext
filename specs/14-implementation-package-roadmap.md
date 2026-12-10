@@ -83,6 +83,8 @@ M3.3 uses the accepted M3.1 composition and M3.2 internal Model Gateway contract
 | M6.11B.2 Background Execution Authority and Integrated Delivery | Independently accepted and merged M6.11B.1 | Task-bound consent and credential delegation, scheduled principal, transactional execution dispatch, webhook ingress, revocation, integrated monitoring, delivery, retention and existing UI | End-to-end authorization, recovery, security, operator evidence and independent review |
 | M6.12 Live integration acceptance | M6.1 through M6.10, M6.11A, M6.11A.1, M6.11B.1 and M6.11B.2 | Conformance, restart recovery, live retrieval/model quality | No silent mock fallback; required adapters verified |
 
+[ENG-002](../docs/engineering/eng-002-temporary-accelerated-pilot-delivery.md) permits temporary validation deferral on eligible packages after explicit activation and accepted predecessors. Standard ENG-001 validation must be restored at the start of M7.8, and exact integrated evidence and register closure are required for M7.8 acceptance. Existing security and live gates apply throughout.
+
 ### M6.10 Live Atlassian implementation packages
 
 | Package | Responsibility | Dependency |
