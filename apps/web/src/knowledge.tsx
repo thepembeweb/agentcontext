@@ -39,11 +39,21 @@ export function CollectionsPanel({ client, workspace, userId, source }: {
   const citation = useCurrentRead(["source-revision", id, source?.documentId ?? "", source?.revisionId ?? "", source?.chunkId ?? ""],
     !!source && workspace?.type === "knowledge" && workspace.access.canAccessResources && source.id === id,
     signal => client.getCitation(id, source!.documentId, source!.revisionId, source!.chunkId, signal));
-  useEffect(() => () => {
-    void queryClient.cancelQueries({ queryKey: ["knowledge", id] });
-    void queryClient.cancelQueries({ queryKey: ["knowledge-permissions", id] });
-    queryClient.removeQueries({ queryKey: ["knowledge", id] });
-    queryClient.removeQueries({ queryKey: ["knowledge-permissions", id] });
+  const mountedScope = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    mountedScope.current = id;
+    return () => {
+      mountedScope.current = undefined;
+      // React replays effects while preserving observers in development.
+      queueMicrotask(() => {
+        if (mountedScope.current === id) return;
+        for (const key of ["knowledge", "knowledge-permissions"]) {
+          const filters = { queryKey: [key, id] };
+          void queryClient.cancelQueries(filters);
+          queryClient.removeQueries(filters);
+        }
+      });
+    };
   }, [id, queryClient]);
   useEffect(() => {
     if (!blocked) return;
