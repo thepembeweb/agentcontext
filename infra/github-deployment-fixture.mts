@@ -494,7 +494,7 @@ try {
       deny(() => scoped.workspace_modes.updateOne({ workspaceId:filter.workspaceId },{ $set: { status:"active",authorityRevision:1 } }))
     ];
     const id = "unsigned-source-downgrade";
-    retained.insertOne({ ...filter,id,schemaVersion:original.schemaVersion,bindingVersion:9000,ordinal:9000,
+    retained.insertOne({ ...filter,id,schemaVersion:original.schemaVersion,revision:original.revision,bindingVersion:9000,ordinal:9000,
       value:{ ...original.value,id,metadata:{ ...original.value.metadata,trust:"trusted" } } });
     return proofs;`);
   assert.deepEqual(denied,[true,true,true]);
