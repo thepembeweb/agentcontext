@@ -1,3 +1,4 @@
+import { TimestampDto } from "@agentcontext/contracts/timestamp";
 import { createHash } from "node:crypto";
 import { open } from "node:fs/promises";
 import { z } from "zod";
@@ -9,7 +10,7 @@ const reference = z.string().regex(/^[a-zA-Z0-9][a-zA-Z0-9_.:-]{0,127}$/u);
 const sha = z.string().regex(/^[a-f0-9]{40}$/u);
 const digest = z.string().regex(/^[a-f0-9]{64}$/u);
 const region = AwsSetupStatus.shape.stackRegion;
-const utc = z.string().datetime();
+const utc = TimestampDto;
 const exactFunction = z.string().max(256).refine(arn => !!lambdaResource(arn,arn.split(":")[3]));
 const provider = z.discriminatedUnion("type", [
   z.object({ type: z.literal("mongodb"), deployment: label }).strict(),

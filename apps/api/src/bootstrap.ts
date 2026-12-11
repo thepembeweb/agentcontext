@@ -1,3 +1,4 @@
+import { TimestampDto } from "@agentcontext/contracts/timestamp";
 import { constants } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { mkdir, open, readFile, rename, unlink } from "node:fs/promises";
@@ -11,7 +12,7 @@ import type { AccountRecord, Clock, DurableIdentityRepository, DurableIdentitySt
 const credentialSchema = z.object({
   userId: z.literal("user-olivia"),
   passwordHash: z.string().regex(/^scrypt\$32768\$8\$3\$[A-Za-z0-9_-]{22}\$[A-Za-z0-9_-]{43}$/),
-  passwordChangedAt: z.string().datetime(),
+  passwordChangedAt: TimestampDto,
   credentialVersion: z.number().int().positive().safe()
 }).strict();
 const bootstrapSchema = z.object({
@@ -68,11 +69,11 @@ const identitySchema = z.object({
               event.outcome === "success" && validPublicationPolicyMetadata(event.metadata)
           : (event.action === "user:update" || (index === 0 && event.action === "organisation:bootstrap")) &&
             event.resourceType === "user" && validOwnershipMetadata(event.metadata)))) {
-    context.addIssue({ code: z.ZodIssueCode.custom, message: "Invalid durable identity invariants" });
+    context.addIssue({ code: "custom", message: "Invalid durable identity invariants" });
   }
 });
 
-export const QaInitializationId = z.string().uuid();
+export const QaInitializationId = z.guid();
 
 const qaIdentityEnvelope = z.object({
   qaIdentityVersion: z.literal(1),

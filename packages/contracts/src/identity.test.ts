@@ -84,9 +84,11 @@ describe("external grant actions", () => {
     const element = Object.defineProperty(oversized, 0, {
       get() { throw new Error("Element parsing must be skipped"); }
     });
-    const result = CreateGrantInput.safeParse({ ...grant, actions: element });
-    expect(result.success).toBe(false);
-    if (!result.success) expect(result.error.issues).toMatchObject([{ code: "too_big", path: ["actions"], maximum: max }]);
+    for (const result of [CreateGrantInput.safeParse({ ...grant, actions: element }),
+      ResourceGrantDto.safeParse({ ...dto, actions: element })]) {
+      expect(result.success).toBe(false);
+      if (!result.success) expect(result.error.issues).toMatchObject([{ code: "too_big", path: ["actions"], maximum: max }]);
+    }
   });
 
   it("ZOD-R07 and ZOD-R10 preserve existing valid grant requests through the API contract", () => {

@@ -1,3 +1,4 @@
+import { TimestampDto } from "@agentcontext/contracts/timestamp";
 import { constants } from "node:fs";
 import { open } from "node:fs/promises";
 import { isAbsolute } from "node:path";
@@ -5,13 +6,12 @@ import { AssumeRoleCommand, GetCallerIdentityCommand, STSClient } from "@aws-sdk
 import { GetFunctionConfigurationCommand, LambdaClient, ListFunctionsCommand } from "@aws-sdk/client-lambda";
 import { CloudWatchClient, GetMetricStatisticsCommand } from "@aws-sdk/client-cloudwatch";
 import { CloudWatchLogsClient, FilterLogEventsCommand } from "@aws-sdk/client-cloudwatch-logs";
-import { z } from "zod";
 import { awsSetupRegions } from "@agentcontext/domain";
 import { interruptible, materialSchema } from "@agentcontext/credential-management";
 import { interruption, VerificationFailure, type SessionKeys, type VerificationTransport } from "./aws-verification";
 
 const bootstrap = materialSchema.options[2].pick({ accessKeyId: true,secretAccessKey: true,sessionToken: true })
-  .extend({ expiration: z.string().datetime() });
+  .extend({ expiration: TimestampDto });
 export function verificationSdk(file: string, awaitSettlement = false): VerificationTransport {
   if (!isAbsolute(file)) throw new VerificationFailure("workload_identity");
   function config(credentials: SessionKeys, region: string, service: string) {

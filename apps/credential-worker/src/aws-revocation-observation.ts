@@ -1,3 +1,4 @@
+import { TimestampDto } from "@agentcontext/contracts/timestamp";
 import { setTimeout as wait } from "node:timers/promises";
 import { z } from "zod";
 import type { Clock } from "@agentcontext/ports";
@@ -6,7 +7,7 @@ import type { AcceptanceAuthorization } from "./aws-acceptance-plan";
 export const revocationRequest = z.object({
   scopeDigest: z.string().regex(/^[a-f0-9]{64}$/u),
   mechanism: z.enum(["trust-withdrawal","session-revocation","natural-expiry"]),
-  actionAt: z.string().datetime()
+  actionAt: TimestampDto
 }).strict();
 const reference = z.string().min(1).max(128);
 export const scopedRevocationRequest = revocationRequest.extend({

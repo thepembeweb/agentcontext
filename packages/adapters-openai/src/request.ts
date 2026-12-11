@@ -11,7 +11,11 @@ export function functionName(ref: VersionedReference): string {
   return ref.id.replace(/[^A-Za-z0-9_-]/g, "_").slice(0, 19) + "_" + digest;
 }
 
-export function translate(req: ProviderModelRequest, schemas: ModelSchemaRegistry) {
+export function translate(req: ProviderModelRequest, schemas: ModelSchemaRegistry): {
+  body: ResponseCreateParamsNonStreaming;
+  names: Map<string, VersionedReference>;
+  output: ReturnType<typeof project> | undefined;
+} {
   const { model, messages } = req;
   const cap = capabilities(model.providerId, model.modelId);
   const reasoning = model.reasoningEffort;

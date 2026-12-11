@@ -1,3 +1,4 @@
+import { TimestampDto } from "./timestamp";
 import { z } from "zod";
 import { authoringFields, authoringLimits } from "@agentcontext/domain";
 import { VersionedReferenceDto } from "./agent-composition";
@@ -56,7 +57,7 @@ export const AuthoringSessionDto = AuthoringStartDto.extend({
   validatedDraftRevision: revision.nullable(),
   pendingCorrection: z.object({ field, text }).strict().nullable(),
   candidate: VersionedReferenceDto,
-  expiresAt: z.string().datetime(),
+  expiresAt: TimestampDto,
   target: z.enum(["investigation", "knowledge"]),
   profileName: SkillProposalDto.shape.name,
   status: z.enum([

@@ -1,3 +1,4 @@
+import { TimestampDto } from "@agentcontext/contracts/timestamp";
 import { AgentTaskConfigurationDto, TriggerConsentDto, NotificationConversationDto, ConversationNotificationMessageDto,
   NotificationDeliveryDto, OccurrenceDto, TaskEvaluationDto, TaskNotificationDto, TaskRunDto, TriggerDto, TriggerIdDto,
   TriggerInputDto, ScheduleIntentDto, ArtifactDto, ArtifactVersionDto, ArtifactSourceDto, InvestigationProvenanceDto,
@@ -7,13 +8,13 @@ import { artifactLimits, taskLimits, taskMetrics, triggerLimits, validStoredTrig
 import { z } from "zod";
 import { fingerprint } from "./fingerprint";
 
-const id = TriggerIdDto, time = z.string().datetime(), positive = TriggerDto.shape.revision;
+const id = TriggerIdDto, time = TimestampDto, positive = TriggerDto.shape.revision;
 const digest = ArtifactVersionDto.shape.digest;
 const tenant = z.object({ schemaVersion: z.literal(1), organisationId: id, workspaceId: id }).strict();
 const scoped = tenant.extend({ ownerId: id, generation: positive });
 const triggerVersion = z.object({ version: positive, composition: CompositionSnapshotDto, input: TriggerInputDto,
   bindings: z.array(TriggerConsentDto).min(1).max(triggerLimits.bindings) }).strict();
-const conditionState = z.object({ taskVersionId: id, previous: z.record(z.enum(taskMetrics), z.object({
+const conditionState = z.object({ taskVersionId: id, previous: z.partialRecord(z.enum(taskMetrics), z.object({
   metric: z.enum(taskMetrics), value: z.number().finite(), evidence: TaskEvaluationDto.shape.evidence.element
 }).strict()), definitive: z.enum(["match","no-match"]).nullable(), episodeId: id.nullable(), firstMatchAt: time.nullable(),
   lastEvaluationAt: time, lastIntentAt: time.nullable(), lastNotificationId: id.nullable() }).strict();

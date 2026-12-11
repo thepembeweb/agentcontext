@@ -18,7 +18,7 @@
     "@agentcontext/contracts": "workspace:*",
     "@agentcontext/ports": "workspace:*",
     "@aws-sdk/client-sqs": "3.1184.0",
-    "zod": "3.25.76"
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/node": "22.18.11",

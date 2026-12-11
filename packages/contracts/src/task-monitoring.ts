@@ -1,3 +1,4 @@
+import { TimestampDto } from "./timestamp";
 import { z } from "zod";
 import { deliveryReasons, deliveryStatuses, taskConditionMetrics, taskConditionOperators, taskConditionTransitions, taskEvaluationReasons,
   taskMetrics, taskMetricUnits, taskMonitoringLimits, taskVerdicts, type TaskPredicate } from "@agentcontext/domain";
@@ -7,7 +8,7 @@ import { IanaTimeZoneDto, LocalMinuteDto, TriggerIdDto } from "./trigger";
 
 export { deliveryStatuses, taskConditionMetrics, taskMetricUnits, taskMonitoringLimits } from "@agentcontext/domain";
 
-const instant = z.string().datetime();
+const instant = TimestampDto;
 const metric = z.enum(taskMetrics);
 const verdict = z.enum(taskVerdicts);
 const threshold = z.object({ kind: z.literal("threshold"), metric, unit: z.enum(["ms", "ratio"]),

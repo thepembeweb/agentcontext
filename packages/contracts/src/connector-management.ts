@@ -1,3 +1,4 @@
+import { TimestampDto } from "./timestamp";
 import { z } from "zod";
 import { awsSetupRegions, ConnectorAccessModes, groupLimits, groupUpstreamIdPattern, isExactGroupMember, migrationBlockers, validGroupMembership } from "@agentcontext/domain";
 
@@ -15,7 +16,7 @@ const rev = z.number().int().nonnegative().safe();
 const name = z.string().trim().min(1).max(100), description = z.string().trim().max(1000);
 const member = z.object({ member: GroupMemberDto, connectorName: id, name: id, capabilities: z.array(id).min(1).max(16) }).strict();
 const group = z.object({ id, organisationId: id, workspaceId: id, name, description, revision: rev, status: z.enum(["active","archived"]),
-  createdBy: id, createdAt: z.string().datetime(), updatedAt: z.string().datetime(),
+  createdBy: id, createdAt: TimestampDto, updatedAt: TimestampDto,
   members: z.array(member).max(groupLimits.members).refine(rows => validGroupMembership(rows.map(row => row.member))) }).strict();
 export const ResourceLibraryDto = z.object({ generation: rev, canManage: z.boolean(), groups: z.array(group).max(groupLimits.groups),
   choices: z.array(member).max(groupLimits.choices) }).strict();

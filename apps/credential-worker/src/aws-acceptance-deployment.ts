@@ -1,3 +1,4 @@
+import { TimestampDto } from "@agentcontext/contracts/timestamp";
 import { createHash } from "node:crypto";
 import { closeSync, constants, fstatSync, openSync, readSync } from "node:fs";
 import { z } from "zod";
@@ -33,8 +34,8 @@ export function checkDeployment(raw: unknown,plan: AcceptancePlan,approval: Acce
 
 export const activationEvidence = z.object({
   schemaVersion: z.literal(1),deploymentDigest: digest,bootNonce: digest,approvalId: reference,
-  operator: reference,reviewer: reference,observedAt: z.string().datetime(),expiresAt: z.string().datetime(),
-  prestart: z.object({ observedAt: z.string().datetime(),channel: z.literal("not-running"),
+  operator: reference,reviewer: reference,observedAt: TimestampDto,expiresAt: TimestampDto,
+  prestart: z.object({ observedAt: TimestampDto,channel: z.literal("not-running"),
     mountsAbsent: z.literal(true),sdkAbsent: z.literal(true),ambientCredentialsAbsent: z.literal(true),
     mongoSecretsDenied: z.literal(true),containerControlsVerified: z.literal(true) }).strict(),
   active: z.object(Object.fromEntries(channelProbes.map(name => [name,z.literal("denied")])) as
@@ -42,7 +43,7 @@ export const activationEvidence = z.object({
   network: z.object({ metadata: z.literal("denied"),containerCredentials: z.literal("denied"),
     directAws: z.literal("denied"),protectedTcp: z.literal("denied"),policyVerified: z.literal(true) }).strict(),
   selectedProvider: z.object({ type: z.enum(["mongodb","aws-secrets-manager"]),approvalId: reference,runId: reference,
-    observedAt: z.string().datetime(),exactVersionVerified: z.literal(true),ordinaryDenied: z.literal(true) }).strict(),
+    observedAt: TimestampDto,exactVersionVerified: z.literal(true),ordinaryDenied: z.literal(true) }).strict(),
   enrollmentDigest: digest
 }).strict();
 

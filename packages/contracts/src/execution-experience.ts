@@ -1,6 +1,7 @@
+import { TimestampDto } from "./timestamp";
 import { z } from "zod";
 import { executionActivity, executionCursor, executionReplayLimit } from "@agentcontext/domain/execution";
-import { ExecutionRecordDto, ExecutionFailureCodeDto, CreateExecutionInputDto } from "./execution";
+import { ExecutionRecordFields, ExecutionFailureCodeDto, CreateExecutionInputDto } from "./execution";
 import { LambdaMonitoringInputDto } from "./lambda-scout";
 import { ProtectedInvestigationInputDto } from "./investigation";
 import { JiraTaskRequestDto } from "./jira-write";
@@ -16,7 +17,7 @@ export const ExecutionEventDto = z
     generation: sequence,
     sequence: sequence.positive(),
     eventId: CursorDto,
-    occurredAt: z.string().datetime(),
+    occurredAt: TimestampDto,
     type: z.enum(executionActivity),
     ordinal: sequence.nullable()
   })
@@ -25,7 +26,7 @@ export const ExecutionEventDto = z
     (e) => e.generation > 0 && e.eventId === executionCursor(e.executionId, e.generation, e.sequence),
     "Invalid event identity"
   );
-export const RunSummaryDto = ExecutionRecordDto.innerType()
+export const RunSummaryDto = ExecutionRecordFields
   .pick({
     id: true,
     agentProfileId: true,

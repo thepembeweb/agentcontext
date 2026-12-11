@@ -54,7 +54,7 @@ export const atlassianSelection = z.discriminatedUnion("product", [
 ]).superRefine((value, context) => {
   const ids = value.product === "jira" ? value.projectIds
     : value.selection.kind === "spaces" ? value.selection.spaceIds : [];
-  if (ids.length !== new Set(ids).size) context.addIssue({ code: z.ZodIssueCode.custom, message: "Duplicate resource ID" });
+  if (ids.length !== new Set(ids).size) context.addIssue({ code: "custom", message: "Duplicate resource ID" });
 });
 
 const coverage = z.enum(["complete", "page-limit"]);

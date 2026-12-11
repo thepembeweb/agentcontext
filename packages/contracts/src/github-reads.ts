@@ -1,3 +1,4 @@
+import { TimestampDto, OffsetTimestampDto } from "./timestamp";
 import { z } from "zod";
 import { guardrailLimits } from "@agentcontext/domain";
 import { githubId, githubRepositoryCheckArguments, githubRepositoryCheckResult, githubRepositoryCheckTool, githubSetupVersion } from "./github-setup";
@@ -29,10 +30,10 @@ const limit = z.number().int().min(1).max(githubReadLimits.entries).optional();
 const pathArguments = githubRepositoryCheckArguments.extend({ ref: githubReadRef,path: githubPath });
 const identity = z.object({ repositoryId: githubId,ownerId: githubId,fullName: z.string().min(3).max(201) }).strict();
 const snapshot = identity.extend({ requestedRef: githubReadRef,commitSha: githubObjectId });
-const observedAt = z.string().datetime();
+const observedAt = TimestampDto;
 const metadata = identity.extend({
   name: z.string().min(1).max(100),description: z.string().max(4096).nullable(),defaultBranch: z.string().min(1).max(1024),
-  visibility: z.literal("private"),archived: z.boolean(),disabled: z.literal(false),updatedAt: z.string().datetime({ offset: true }),
+  visibility: z.literal("private"),archived: z.boolean(),disabled: z.literal(false),updatedAt: OffsetTimestampDto,
   observedAt,sourceUrl: z.string().url()
 });
 const branch = z.object({ name: z.string().min(1).max(1024),commitSha: githubObjectId,protected: z.boolean() }).strict();
@@ -109,7 +110,7 @@ export const githubSourceBatch = z.object({
 export const githubRepositoryInventory = z.object({
   kind: z.literal("canonical-local"),providerObserved: z.literal(false),connectorId: z.string().min(1).max(128),
   originId: z.string().min(1).max(128),mode: z.enum(["managed","independent"]),
-  ownerId: z.string().min(1).max(128).nullable(),createdBy: z.string().min(1).max(128),issuedAt: z.string().datetime(),
+  ownerId: z.string().min(1).max(128).nullable(),createdBy: z.string().min(1).max(128),issuedAt: TimestampDto,
   credentialRevision: z.number().int().positive().safe(),validUntil: z.number().int().positive().safe(),
   repositories: z.array(githubId).max(64)
 }).strict();

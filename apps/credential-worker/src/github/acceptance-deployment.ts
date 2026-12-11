@@ -1,3 +1,4 @@
+import { TimestampDto } from "@agentcontext/contracts/timestamp";
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { githubDeploymentScopeDigest, type GitHubDeploymentPlan } from "./acceptance-plan";
@@ -71,7 +72,7 @@ export function verifyGitHubObservedHost(raw: unknown,manifest: GitHubDeployment
 
 export const gitHubIsolatedCollections = ["secret_material","secret_material_metadata","secret_vault","secret_vault_fence"] as const;
 const prestartObservation = z.object({
-  deploymentDigest: digest,scopeDigest: digest,observedAt: z.string().datetime(),
+  deploymentDigest: digest,scopeDigest: digest,observedAt: TimestampDto,
   mongoRole: digest,mountsAbsent: z.literal(true),ambientCredentialsAbsent: z.literal(true),mongoSecretsDenied: z.literal(true),
   collections: z.array(z.object({ collection: z.enum(gitHubIsolatedCollections),denied: z.literal(true) }).strict())
     .length(gitHubIsolatedCollections.length),

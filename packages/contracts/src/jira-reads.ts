@@ -1,3 +1,4 @@
+import { TimestampDto } from "./timestamp";
 import { z } from "zod";
 import { atlassianOperationalBinding } from "./atlassian-onboarding";
 import { atlassianInstant, atlassianPathId, atlassianProject } from "./atlassian-verification";
@@ -19,13 +20,13 @@ const issue = z.object({
   id: jiraNumericId, key: jiraIssueReference, project: atlassianProject.pick({ id: true, key: true }),
   summary: z.string().min(1).max(512), status: issueLabel, issueType: issueLabel,
   priority: issueLabel.nullable(), assignee: name.nullable(), labels: z.array(z.string().max(255)).max(30),
-  createdAt: z.string().datetime(), updatedAt: z.string().datetime()
+  createdAt: TimestampDto, updatedAt: TimestampDto
 }).strict();
 const untrusted = z.literal("untrusted-external");
 const visibility = z.object({ type: z.enum(["role", "group"]), identifier: name }).strict();
 const comment = z.object({
   id: jiraNumericId, body: z.string().max(jiraReadLimits.text), visibility: visibility.nullable(),
-  createdAt: z.string().datetime(), updatedAt: z.string().datetime()
+  createdAt: TimestampDto, updatedAt: TimestampDto
 }).strict();
 const field = z.object({
   id: atlassianPathId, required: z.boolean(), type: name.nullable()

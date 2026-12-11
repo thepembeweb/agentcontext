@@ -1,3 +1,4 @@
+import { TimestampDto } from "@agentcontext/contracts/timestamp";
 import { materialRecord } from "./secret-format";
 import { vaultConfiguration,vaultFenceRecord } from "./vault-format";
 import { credentialSchemas, verifiedTargets } from "./credential-schema";
@@ -29,7 +30,7 @@ export type Scope = z.infer<typeof scope>;
 export type Attribution = z.infer<typeof attribution>;
 const version = z.literal(1);
 const mode = z.enum(ConnectorAccessModes);
-const iso = z.string().datetime();
+const iso = TimestampDto;
 const hash = z.string().regex(/^[a-f0-9]{64}$/u);
 const fields = scope.extend({ schemaVersion: version, id, revision });
 export const groupValue = ResourceLibraryDto.shape.groups.element.extend({
@@ -118,7 +119,9 @@ export const schemas = {
 };
 export type CollectionName = keyof typeof schemas;
 export type Row<K extends CollectionName> = z.output<(typeof schemas)[K]>;
-export function parse<T extends z.ZodTypeAny>(codec: T, value: unknown): z.output<T> {
+const rowSchemas: { [K in CollectionName]: z.ZodType<Row<K>> } = schemas;
+
+export function parse<T>(codec: z.ZodType<T>, value: unknown): T {
   const result = codec.safeParse(value);
   if (!result.success) fail("invalid_record");
   return result.data;
@@ -127,7 +130,7 @@ export function decode<K extends CollectionName>(name: K, doc: unknown): Row<K> 
   if (!doc || typeof doc !== "object" || !("schemaVersion" in doc)) fail("invalid_record");
   if (doc.schemaVersion !== 1) fail("unsupported_schema");
   const { _id: _internal, ...record } = doc as Record<string,unknown>;
-  const value = parse(schemas[name],record);
+  const value = parse(rowSchemas[name],record);
   if (fingerprint(value) !== fingerprint(record) || !validKnowledgeRecord(name,record)) fail("invalid_record");
   return value;
 }

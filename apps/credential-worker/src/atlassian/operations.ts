@@ -42,7 +42,7 @@ type Current = Awaited<ReturnType<MongoAtlassianSetup["operational"]>>;
 type Target = AtlassianVerificationAction["target"];
 type Ports = Awaited<ReturnType<typeof composeStorage>>;
 
-function input<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, value: unknown) {
+function input<T>(schema: z.ZodType<T>, value: unknown) {
   const parsed = schema.safeParse(value);
   if (!parsed.success) throw new AtlassianFailure("invalid-configuration");
   return parsed.data;

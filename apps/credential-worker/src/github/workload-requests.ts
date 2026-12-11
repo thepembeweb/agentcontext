@@ -4,7 +4,7 @@ import { z } from "zod";
 
 export const githubToolReadRequest = ActionIdentityDto.extend({
   connectorId: internalId,tool: z.object({ id: z.string().refine(githubAgentReadId),version: z.literal(githubReadVersion) }).strict(),
-  arguments: z.record(z.unknown())
+  arguments: z.record(z.string(), z.unknown())
 });
 export type GitHubToolReadRequest = z.input<typeof githubToolReadRequest>;
 export interface GitHubOperationControl {

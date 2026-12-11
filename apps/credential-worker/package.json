@@ -45,7 +45,7 @@
     "@aws-sdk/client-cloudwatch-logs": "3.1184.0",
     "@aws-sdk/client-lambda": "3.1184.0",
     "@aws-sdk/client-sts": "3.1184.0",
-    "zod": "3.25.76"
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@types/node": "22.18.11",

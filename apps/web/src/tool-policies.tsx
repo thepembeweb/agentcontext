@@ -67,7 +67,7 @@ export default function ToolPolicies({ client, ws }: Props) {
     <button disabled={!list.data} onClick={() => { open({ kind: "create" }); notify(""); }}>Create policy</button></div>
     <div className="inline-form"><label>Find policy<input value={search} onChange={e => setSearch(e.target.value)}/></label>
       <label>Filter by effect<select value={effect} onChange={e => filter(e.target.value)}><option value="">All effects</option>
-        {ToolPolicyInputDto.innerType().shape.effect.options.map(v => <option key={v}>{v}</option>)}</select></label></div>
+        {ToolPolicyInputDto.shape.effect.options.map(v => <option key={v}>{v}</option>)}</select></label></div>
     {list.isLoading && <p>Loading policies…</p>}<ErrorMessage error={list.error}/>{message && <p role="status">{message}</p>}
     {reviewNotice && <p role="alert">{reviewNotice}</p>}
     {shown && (shown.length ? <div className="table-wrap"><table><thead><tr>
@@ -136,7 +136,7 @@ function scopeOptions(tool: Input["tool"], options: Options): Scope[] {
 function PolicyEditor({ client, ws, policy, save, visible }: Props & EditorProps) {
   const inventory = useCurrentRead(["policy-options", ws], visible, signal => loadOptions({ client, ws }, signal));
   const options = inventory.data;
-  const shape = ToolPolicyInputDto.innerType().shape;
+  const shape = ToolPolicyInputDto.shape;
   const roles = shape.approval.unwrap().shape.minimumRole.options;
   const subjects: { label: string; value: Input["subject"] }[] = [
     { label: "All members", value: { kind: "members" } },

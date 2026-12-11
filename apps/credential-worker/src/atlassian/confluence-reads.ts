@@ -1,3 +1,4 @@
+import { OffsetTimestampDto } from "@agentcontext/contracts/timestamp";
 import {
   confluenceReadCatalogue, confluenceReadLimits, confluenceReadResource, type ConfluenceReadQuery, type ConfluencePage
 } from "@agentcontext/contracts/confluence-reads";
@@ -49,7 +50,7 @@ const page = z.object({
   id: atlassianPage.shape.id, spaceId: atlassianPage.shape.spaceId, parentId: atlassianPage.shape.parentId.optional(),
   parentType: z.string().min(1).max(32).nullish(), status: z.string().min(1).max(32),
   title: atlassianSpace.shape.name,
-  version: z.object({ number: atlassianPage.shape.version, createdAt: z.string().datetime({ offset: true }).optional() })
+  version: z.object({ number: atlassianPage.shape.version, createdAt: OffsetTimestampDto.optional() })
 });
 const bodyPage = page.extend({
   body: z.object({ atlas_doc_format: z.object({

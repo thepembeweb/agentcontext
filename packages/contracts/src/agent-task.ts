@@ -1,3 +1,4 @@
+import { TimestampDto } from "./timestamp";
 import { z } from "zod";
 import { awsSetupRegions, taskLimits, taskMetrics, taskOperations, taskSources, taskStatuses, taskVerdicts, triggerLimits, triggerReasons,
   type AgentTaskConfiguration, type TaskBackgroundConsent } from "@agentcontext/domain";
@@ -7,7 +8,7 @@ import { TaskInstructionsDto } from "./investigation";
 import { InvestigationTriggerInputDto, TriggerBindingDto, TriggerConsentDto, TriggerIdDto, TriggerRevisionDto } from "./trigger";
 import { TaskConditionDto, TaskEvaluationDto, TaskNotificationPolicyDto, TaskStopRuleDto } from "./task-monitoring";
 
-const instant = z.string().datetime();
+const instant = TimestampDto;
 const positive = z.number().int().positive().safe();
 export const AgentTaskConfigurationDto = z.object({
   name: z.string().trim().min(1).max(160),

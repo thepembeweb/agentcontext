@@ -1,3 +1,4 @@
+import { TimestampDto } from "./timestamp";
 import { z } from "zod";
 import {
   executionCheckpointFormat, type ExecutionCheckpoint, type ExecutionCheckpointInput, type ExecutionLease
@@ -7,7 +8,7 @@ import { VersionedReferenceDto } from "./agent-composition";
 
 const id = z.string().min(1).max(128);
 const positive = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
-const time = z.string().datetime();
+const time = TimestampDto;
 export const CheckpointNamespaceDto = z.string().max(512);
 const fence = { workerId: id, leaseId: id, fencingToken: positive };
 const scope = { executionId: id, simulationGeneration: positive };

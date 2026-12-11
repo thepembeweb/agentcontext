@@ -1,3 +1,4 @@
+import { TimestampDto } from "./timestamp";
 import { UserDto, WorkspaceMembershipDto } from "./identity";
 import { TriggerIdDto } from "./trigger";
 import { z } from "zod";
@@ -18,7 +19,7 @@ const label = z.string().min(1).max(256);
 export const DemoScenario = z.object({
   id: DemoScenarioId, version: z.literal(1), name: label, description: label,
   category: z.enum(["Organisation", "Governance", "Agents", "Knowledge"]),
-  modes: z.array(DemoMode).min(1).max(2), initialTime: z.string().datetime().nullable(),
+  modes: z.array(DemoMode).min(1).max(2), initialTime: TimestampDto.nullable(),
   seed: z.enum(["standard", "empty", "investigation", "knowledge", "jira"]),
   personas: z.array(label).min(1).max(4), workspaces: z.array(label).max(5),
   defaultFaults: z.array(FaultRule).max(4), steps: z.array(label).min(1).max(5), expected: label
@@ -83,7 +84,7 @@ export type LabChange = z.infer<typeof LabCommand>;
 export const DemoScenariosResponse = z.object({ data: z.object({
   current: DemoScenarioId, qa: QaActiveFixtureStatus.optional(), scenarios: z.array(DemoScenario).max(32), mode: DemoMode, canManage: z.literal(true),
   generation: z.number().int().positive().safe(), revision: Revision,
-  now: z.string().datetime(), supportedFaults: z.array(FaultId).max(32), activeFaults: z.array(FaultRule).max(32),
-  activity: z.array(z.object({ operation: label, timestamp: z.string().datetime(), revision: z.number().int().nonnegative() }).strict()).max(24)
+  now: TimestampDto, supportedFaults: z.array(FaultId).max(32), activeFaults: z.array(FaultRule).max(32),
+  activity: z.array(z.object({ operation: label, timestamp: TimestampDto, revision: z.number().int().nonnegative() }).strict()).max(24)
 }).strict() }).strict();
 export type LabSnapshot = z.infer<typeof DemoScenariosResponse>["data"];

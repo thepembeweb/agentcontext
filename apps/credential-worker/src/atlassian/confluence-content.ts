@@ -7,10 +7,10 @@ const maxNodes = 2_000;
 const maxDepth = 24;
 const node = z.object({
   type: z.string().min(1).max(64),
-  attrs: z.record(z.unknown()).optional(),
+  attrs: z.record(z.string(), z.unknown()).optional(),
   content: z.array(z.unknown()).max(maxNodes).optional(),
   text: z.string().max(confluenceReadLimits.content).optional(),
-  marks: z.array(z.object({ type: z.string().max(64), attrs: z.record(z.unknown()).optional() })).max(16).optional()
+  marks: z.array(z.object({ type: z.string().max(64), attrs: z.record(z.string(), z.unknown()).optional() })).max(16).optional()
 });
 const fail = (): never => { throw new AtlassianFailure("malformed-response"); };
 const escape = (value: string) => value.replace(/[\\`*_{}[\]()<>#+.!|~]/gu, "\\$&");

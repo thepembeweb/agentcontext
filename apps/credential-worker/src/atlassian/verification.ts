@@ -31,7 +31,7 @@ const enrollment = z.object({
         (selection.product !== "jira" || selection.projectIds.length !== 1)) ||
       (confluenceTrees && (selection.product !== "confluence" || selection.selection.kind !== "page-tree")) ||
       (confluencePages && (selection.product !== "confluence" || confluenceTrees))) {
-    context.addIssue({ code: z.ZodIssueCode.custom, message: "Inconsistent Atlassian enrollment" });
+    context.addIssue({ code: "custom", message: "Inconsistent Atlassian enrollment" });
   }
 });
 

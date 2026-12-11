@@ -1,3 +1,4 @@
+import { TimestampDto } from "@agentcontext/contracts/timestamp";
 import { createServer, request as send, type ServerResponse } from "node:http";
 import { authorised,boundedBody } from "@agentcontext/credential-worker/workload-channel-io";
 import { attributionSchema, awsProjectionSeal, PersistenceError, type Attribution } from "@agentcontext/adapters-mongodb";
@@ -25,7 +26,7 @@ const envelope = z.object({
     args: ToolInvocationInputDto.shape.arguments,
     connectorId: z.string().min(1).max(128),
     resource: ToolInvocationInputDto.shape.resource.unwrap(),
-    observedAt: z.string().datetime(),
+    observedAt: TimestampDto,
     timeoutMs: z.number().int().min(1).max(maxTimeMs)
   }).strict()
 }).strict();

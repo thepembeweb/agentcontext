@@ -1,3 +1,4 @@
+import { TimestampDto } from "./timestamp";
 import { z } from "zod";
 import { independentJiraTaskCreation, jiraCreate, jiraProjectId } from "@agentcontext/domain";
 import { VersionedReferenceDto } from "./agent-composition";
@@ -15,7 +16,7 @@ export const JiraCreateInputDto = z.object({
 export const JiraIssueDto = z.object({
   provider: z.literal("synthetic-jira"), projectId: z.string().max(32), projectKey: JiraProjectKeyDto,
   issueType: z.literal("Task"), issueId: z.string().regex(/^synthetic-jira-issue-[1-9][0-9]{0,14}$/u), issueKey: z.string().max(40),
-  createdAt: z.string().datetime()
+  createdAt: TimestampDto
 }).strict().refine(i => i.projectId === jiraProjectId(i.projectKey) &&
   new RegExp("^" + i.projectKey + "-[1-9][0-9]{0,14}$").test(i.issueKey), "Invalid synthetic issue identity");
 const id = VersionedReferenceDto.shape.id, digest = z.string().regex(/^[a-f0-9]{64}$/u);

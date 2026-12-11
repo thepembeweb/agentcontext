@@ -85,7 +85,7 @@ export class GitHubRepositoryReads {
     return validated.data;
   }
 
-  private get<T>(context: ReadContext,path: string,schema: z.ZodType<T,z.ZodTypeDef,unknown>,
+  private get<T>(context: ReadContext,path: string,schema: z.ZodType<T>,
     options?: Partial<Pick<Request,"query" | "missing" | "responseBytes">>) {
     return this.transport.request(schema,{ ...context.request,...options,path: context.path + path },context.authority);
   }

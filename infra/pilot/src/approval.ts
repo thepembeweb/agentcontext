@@ -28,8 +28,8 @@ const proposalSchema = z.object({
       }).strict()])
     }).strict()
   }).passthrough(),
-  Resources: z.record(z.unknown()).refine(resources => Object.keys(resources).length > 0),
-  Outputs: z.record(z.unknown())
+  Resources: z.record(z.string(), z.unknown()).refine(resources => Object.keys(resources).length > 0),
+  Outputs: z.record(z.string(), z.unknown())
 }).passthrough();
 
 // JSON object field order is immaterial. Array order remains part of the identity.

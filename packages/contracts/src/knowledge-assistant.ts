@@ -1,20 +1,21 @@
+import { ModelSearchQueryDto } from "./model-gateway";
 import { GuardedQuestionDto } from "./execution-input";
 import { z } from "zod";
-import { KnowledgeCitationDto, RetrievalInput, RetrievalResultDto } from "./knowledge-resources";
+import { KnowledgeCitationDto, RetrievalInput, RetrievalResultFields } from "./knowledge-resources";
 import { VersionedReferenceDto } from "./agent-composition";
 import { ToolInvocationResultLinkDto } from "./execution-recovery";
 
 export const KnowledgeQuestionDto = z.object({ question: GuardedQuestionDto }).strict();
 export const KnowledgeDecisionDto = z.object({ action: z.literal("answer") }).strict();
 export const KnowledgeSearchDto = z.object({
-  query: z.string().trim().min(1).max(240), strategy: RetrievalInput.shape.strategy.removeDefault(),
+  query: ModelSearchQueryDto, strategy: RetrievalInput.shape.strategy.removeDefault(),
   topK: z.number().int().min(1).max(3), rerank: z.boolean()
 }).strict();
 export const BoundedCitationDto = KnowledgeCitationDto.extend({ excerpt: z.string().min(1).max(1200) });
 export const CitationPointerDto = KnowledgeCitationDto.pick({
   workspaceId: true, collectionId: true, documentId: true, revisionId: true, chunkId: true
 });
-export const KnowledgeHitDto = RetrievalResultDto.innerType().pick({
+export const KnowledgeHitDto = RetrievalResultFields.pick({
   title: true, rank: true, lexicalScore: true, vectorScore: true, fusionScore: true, rerankScore: true
 }).extend({ citation: BoundedCitationDto });
 export const KnowledgeHitsDto = z.object({ hits: z.array(KnowledgeHitDto).max(3) }).strict();
@@ -63,7 +64,7 @@ export const KnowledgeAnswerDto = z.object({
       return new Set(f.evidence).size !== f.evidence.length || f.evidence.some(id => !refs.has(id)) || refs.size !== f.evidence.length ||
         (f.state === "missing") !== (refs.size === 0) || (f.state === "conflicting" && new Set(claims.map(c => c.text)).size < 2);
     });
-  if (invalid) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Inconsistent knowledge evidence" });
+  if (invalid) ctx.addIssue({ code: "custom", message: "Inconsistent knowledge evidence" });
 });
 export type KnowledgeAnswer = z.infer<typeof KnowledgeAnswerDto>;
 export type KnowledgeSearch = z.infer<typeof KnowledgeSearchDto>;

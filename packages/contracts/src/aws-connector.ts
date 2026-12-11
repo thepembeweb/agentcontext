@@ -1,3 +1,4 @@
+import { TimestampDto } from "./timestamp";
 import { z } from "zod";
 import { awsAccessProfile, awsProbeOutcomes, awsReadCapabilities, awsRegions, awsStates, awsVerificationReasons,
   awsSetupPageSize, awsSetupRegions, awsSetupRolePath, awsSetupTemplateVersion } from "@agentcontext/domain";
@@ -10,7 +11,7 @@ const region = z.enum(awsRegions);
 const capability = z.enum(awsReadCapabilities);
 const reason = z.enum(awsVerificationReasons);
 const revision = z.number().int().positive().safe();
-const timestamp = z.string().datetime();
+const timestamp = TimestampDto;
 const distinct = (values: readonly string[]) => new Set(values).size === values.length;
 const capabilities = z.array(capability).min(1).max(awsReadCapabilities.length).refine(distinct);
 const authentication = z.enum(["managed-role", "workspace-role", "temporary-session"]);

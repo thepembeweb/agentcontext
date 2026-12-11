@@ -1,3 +1,4 @@
+import { TimestampDto } from "@agentcontext/contracts/timestamp";
 import { createHash, createHmac } from "node:crypto";
 import { z } from "zod";
 import { AwsCustomerIdentity, AwsSetupParameters, AwsSetupPrincipal, AwsSetupStatus, ConnectorGrantTargetDto } from "@agentcontext/contracts";
@@ -20,7 +21,7 @@ import { classifyAwsFailure, observedRole, type SessionKeys, type VerificationTr
 const capability = "lambda:configuration";
 const tool = { id: "aws-lambda-configuration-fixture",version: 1 } as const;
 const target = ConnectorGrantTargetDto.extend({ region: AwsSetupStatus.shape.stackRegion, capability: z.literal(capability) });
-const actionBase = ActionIdentityDto.extend({ connectorId: internalId,deadline: z.string().datetime() });
+const actionBase = ActionIdentityDto.extend({ connectorId: internalId,deadline: TimestampDto });
 export const AwsCredentialAction = actionBase.extend({ target,operation: z.literal(tool.id),version: z.literal(1) });
 const sdkIdentity = actionBase.omit({ credentialRevision: true });
 export const AwsCredentialResult = target.pick({ providerResourceId: true,region: true }).extend({ status: z.literal("verified") });

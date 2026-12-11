@@ -1,8 +1,9 @@
+import { TimestampDto } from "./timestamp";
 import { z } from "zod";
 import { KnowledgeCollectionStatuses, KnowledgeDocumentStatuses, KnowledgeEvidenceTypes } from "@agentcontext/domain";
 
 const id = z.string().min(1).max(128);
-const timestamp = z.string().datetime();
+const timestamp = TimestampDto;
 const tags = z.array(z.string().trim().min(1).max(50)).max(50);
 
 export const KnowledgeCollectionDto = z.object({

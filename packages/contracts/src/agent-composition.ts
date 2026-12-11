@@ -1,3 +1,4 @@
+import { TimestampDto } from "./timestamp";
 import { z } from "zod";
 import {
   AgentArchetypes, AgentStatuses, CompositionCapabilities, ConnectorAccessModes, DefinitionStatuses, ReasoningEfforts, ToolSideEffects
@@ -13,7 +14,7 @@ export const AgentStatus = z.enum(AgentStatuses);
 
 const identifier = z.string().min(1).max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$/);
 const version = z.number().int().min(1).max(Number.MAX_SAFE_INTEGER);
-const timestamp = z.string().datetime();
+const timestamp = TimestampDto;
 const name = z.string().min(1).max(100).refine((value) => value.trim().length > 0, "Name is required");
 const description = z.string().max(2_000);
 const capability = z.enum(CompositionCapabilities);

@@ -1,3 +1,4 @@
+import { TimestampDto, OffsetTimestampDto } from "./timestamp";
 import { z } from "zod";
 import { githubCallback, githubFineGrainedToken, githubId, githubPage, githubPersonalExpiry, githubRepositoryIds, githubSetupCreate, githubSetupStatus,
   githubSetupVersion, githubWorkspaceEnrollment, githubWorkspaceScope } from "./github-setup";
@@ -17,7 +18,7 @@ export const GitHubWorkspaceShare = githubWorkspaceScope.omit({ id: true, expect
 export const GitHubManagedStatus = githubSetupStatus.omit({ createdBy: true, accountId: true, configurationRevision: true }).extend({
   credentialRevision: credentialRevision.nullable(),
   expiresAt: z.number().int().safe().positive().nullable(),
-  verifiedAt: z.string().datetime().nullable(),
+  verifiedAt: TimestampDto.nullable(),
   credentialStatus: z.enum(["pending", "active", "expired", "revoked", "unavailable"]),
   verifiedRepositoryIds: githubRepositoryIds,
   sharesComplete: z.boolean(),
@@ -31,7 +32,7 @@ const revision = githubSetupVersion.omit({ id: true });
 const repository = z.object({
   id: githubId, name: z.string().min(1).max(100), fullName: z.string().min(3).max(200),
   owner: z.string().min(1).max(100), visibility: z.literal("private"), archived: z.boolean(),
-  defaultBranch: z.string().min(1).max(1024), updatedAt: z.string().datetime({ offset: true }).optional()
+  defaultBranch: z.string().min(1).max(1024), updatedAt: OffsetTimestampDto.optional()
 }).strict();
 export const GitHubDiscoveryPage = z.object({
   repositories: z.array(repository).max(50), page: githubPage, next: githubPage.nullable(),

@@ -1,3 +1,4 @@
+import { TimestampDto } from "./timestamp";
 import { z } from "zod";
 import { AwsSetupCreate, AwsSetupRevision } from "./aws-connector";
 import { connectorOwnership } from "./knowledge-resources";
@@ -82,7 +83,7 @@ export const atlassianSetupStatus = atlassianSetupVersion.extend({
   selection: atlassianSelection.nullable(), accessExpiresAt: atlassianInstant.nullable(),
   verifiedAt: atlassianInstant.nullable(),
   retirement: z.enum(["none", "due", "scheduled"]).default("none"),
-  createdAt: z.string().datetime(), updatedAt: z.string().datetime()
+  createdAt: TimestampDto, updatedAt: TimestampDto
 }).strict();
 
 export const atlassianAuthorizationStart = z.object({
