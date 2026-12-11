@@ -2,6 +2,7 @@ import { z } from "zod";
 import { triggerLimits, triggerStatuses, triggerReasons, occurrenceStatuses } from "@agentcontext/domain";
 import { LambdaMonitoringDto } from "./lambda-scout";
 import { InvestigationInputDto } from "./investigation";
+import { ConnectorGrantTargetDto } from "./connector-governance";
 export const TriggerIdDto = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u);
 const revision = z.number().int().positive().safe();
 const instant = z.string().datetime();
@@ -16,6 +17,9 @@ export const TriggerScheduleDto = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("calendar"), timeZone: IanaTimeZoneDto, localTime: LocalMinuteDto,
     weekday: z.union([z.number().int().min(0).max(6), z.literal("weekdays")]).optional() }).strict()
 ]);
+export const TriggerConsentDto = ConnectorGrantTargetDto.extend({
+  connectorId: TriggerIdDto, consentId: TriggerIdDto, credentialVersion: revision, delegationId: TriggerIdDto.nullable()
+});
 export const TriggerBindingDto = z.object({ agentProfileId: TriggerIdDto, agentProfileVersionId: TriggerIdDto,
   selectionRevision: z.number().int().nonnegative().safe(), consentIds: z.array(TriggerIdDto).min(1).max(triggerLimits.bindings)
     .refine(ids => new Set(ids).size === ids.length) }).strict();

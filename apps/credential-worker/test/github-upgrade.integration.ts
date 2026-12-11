@@ -93,12 +93,17 @@ it("upgrades a populated database created by the accepted 010 operator after int
     expect(after?.applied).toEqual([...before.applied,expect.objectContaining({ version: 11,id: "011-github-onboarding",
       checksum: "7c4a933754f94b0666cc59cc598be0b26a2b5c379f47d382577224e1f9e178cc" }),
       expect.objectContaining({ version: 12,id: "012-atlassian-onboarding" }),
-      expect.objectContaining({ version: 13,id: "013-atlassian-operational-authority" })]);
+      expect.objectContaining({ version: 13,id: "013-atlassian-operational-authority" }),
+      expect.objectContaining({ version: 14,id: "014-durable-task-delivery" })]);
     await applyMigrations(f.runtime,clock);
     await verifyFoundation(f.db);
     await validateRecords(f.db);
     expect(await migrationStatus(f.db)).toEqual(after);
-    expect(await snapshot()).toEqual(data);
+    const upgraded = await snapshot();
+    expect(upgraded.find(c => c.name === "task_deliveries")?.indexes.find(i => i.name === "due_task_delivery"))
+      .toMatchObject({ name: "due_task_delivery",key: { dueAt: 1,id: 1 } });
+    expect(upgraded.map(c => c.name === "task_deliveries" ?
+      { ...c,indexes: c.indexes.filter(i => i.name !== "due_task_delivery") } : c)).toEqual(data);
     const coverage = f.db.collection("github_verified_coverage");
     await coverage.dropIndex("github_coverage_revision");
     await expect(verifyIndexes(f.db)).rejects.toMatchObject({ code: "incompatible_index" });

@@ -3,6 +3,7 @@ import { AgentContextApiError, type AgentContextApiClient } from "@agentcontext/
 import { AgentTaskDto, TriggerScheduleDto } from "@agentcontext/contracts";
 import { useCurrentRead } from "./current-connector-read";
 import { RunInspector } from "./run-inspector";
+import { TaskBackgroundConsent } from "./task-background-consent";
 import { TaskPanel } from "./task-card";
 import { TaskConfigurationDetails, taskConditionLabel, taskNotificationLabel } from "./task-configuration";
 import { TaskConversation } from "./task-conversation";
@@ -11,7 +12,7 @@ import type { Task } from "./task-replacement";
 import { scheduleLabel } from "./triggers";
 
 export type TaskWorkspace = { client: AgentContextApiClient; ws: string };
-type Props = TaskWorkspace & { mode: "mock" | "simulated"; owner: string; storageKey: string; consent(): void };
+type Props = TaskWorkspace & { durable?: boolean; mode: "mock" | "simulated"; owner: string; storageKey: string; consent(): void };
 type Status = Task["status"];
 const statuses = AgentTaskDto.shape.status.options;
 const schedules = TriggerScheduleDto.options.map(schema => schema.shape.kind.value);
@@ -60,9 +61,10 @@ export function TaskManagement(props: Props) {
     <div className="page-heading"><div>
       <h2>Tasks</h2>
       <p>Manage read-only Lambda Insights tasks you own in this workspace.</p>
-      <p>Schedules use virtual demo time. The scheduler runs while the demo runtime is open.</p>
+      {props.durable ? <p>Calendar schedules use their configured time zone. Execution requires the task owner's background consent.</p> :
+        <p>Schedules use virtual demo time. The scheduler runs while the demo runtime is open.</p>}
     </div></div>
-    {tasks.data && <TaskConversation client={client} ws={ws} mode={mode} consent={consent} storageKey={storageKey} management={{
+    {tasks.data && <TaskConversation client={client} ws={ws} mode={mode} durable={props.durable} consent={consent} storageKey={storageKey} management={{
       committed: reference => { window.location.hash = taskHref({ kind: "task", ws, id: reference.taskId, generation: reference.generation }); }
     }} />}
     {!visible ? <p role="status">{tasks.isPending ? "Loading tasks…" : accessDenied(tasks.error) ? "Access to tasks is denied." : "Task list unavailable."}</p> : <>
@@ -131,7 +133,8 @@ export function TaskDetails({ link, back, ...props }: Props & { link: Extract<Ta
     <div><button className="quiet" type="button" onClick={back}>Back to Tasks</button></div>
     <h2>{link.run ? "Task run" : "Task details"}</h2>
     {link.run && <a href={taskHref({ kind: "task", ws, id, generation })}>All task details and runs</a>}
-    {task.data && <p>Owner {owner} · Revision {task.data.revision} · Virtual demo time</p>}
+    {task.data && <p>Owner {owner} · Revision {task.data.revision}{!props.durable && " · Virtual demo time"}</p>}
+    {task.data?.background && !link.run && <TaskBackgroundConsent client={client} ws={ws} task={task.data} current={task.isCurrent} refresh={refresh} />}
     {task.data && version ? <>
       <TaskPanel client={client} ws={ws} mode={mode} agentName={agentName(version.composition.agentProfileId)}
         task={task.data} version={version} current={task.isCurrent} refresh={refresh} options={options.data} optionsCurrent={options.isCurrent}
@@ -144,7 +147,7 @@ export function TaskDetails({ link, back, ...props }: Props & { link: Extract<Ta
             <summary>Version {row.ordinal}{row.id === task.data?.currentVersionId ? " · Current" : ""} · {row.createdAt}</summary>
             <h4>{row.configuration.name}</h4>
             <TaskConfigurationDetails {...row} nextRunAt={row.id === task.data?.currentVersionId ? task.data.nextRunAt : null}
-              agentName={agentName(row.composition.agentProfileId)} mode={mode}
+              agentName={agentName(row.composition.agentProfileId)} mode={props.durable ? "durable" : mode}
               question={row.configuration.trigger.investigation.question} procedure={row.configuration.instructions} />
           </details>)}
       </section>}
@@ -153,7 +156,7 @@ export function TaskDetails({ link, back, ...props }: Props & { link: Extract<Ta
   </section>;
 }
 
-export function TaskExecution({ client, ws, link, mode }: TaskWorkspace & { link: Extract<TaskLink, { kind: "execution" }>; mode: Props["mode"] }) {
+export function TaskExecution({ client, ws, link, mode }: TaskWorkspace & { link: Extract<TaskLink, { kind: "execution" }>; mode: Props["mode"] | "durable" }) {
   const run = useCurrentRead(["task-execution", ws, link.id, String(link.generation)], true, async signal => {
     const { run } = await client.runEvents(ws, link.id, undefined, signal);
     return run.simulationGeneration === link.generation ? run : null;

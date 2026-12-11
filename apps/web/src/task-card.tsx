@@ -163,7 +163,7 @@ function ReplacementEditor({ client, ws, task, version, mode, options, optionsCu
     <h4>Replacement version</h4>
     {task.status === "active" && <p>Pause this task before publishing a replacement. Resume explicitly when it is ready to run.</p>}
     {mayEdit && (review ? <>
-      <TaskConfigurationDetails {...review.receipt} configuration={review.body.configuration} mode={mode} agentName={agentName}
+      <TaskConfigurationDetails {...review.receipt} configuration={review.body.configuration} mode={task.background ? "durable" : mode} agentName={agentName}
         question={review.receipt.executionInput.investigation.question} procedure={review.receipt.executionInput.investigation.taskInstructions} />
       <div className="actions">
         <button disabled={busy || !options} onClick={event => { if (event.nativeEvent.isTrusted) void publishReviewedReplacement(); }}>
@@ -242,7 +242,7 @@ export function TaskPanel({ task, version, current, refresh, handoff, suggestedT
     {command.error && <p role="alert">{command.error}</p>}
   </div>;
   function closeEditor() { setOpen(false); setEditNotice(undefined); closeHandoff?.(); }
-  const configuration = <TaskConfigurationDetails {...version} nextRunAt={task.nextRunAt} mode={mode} agentName={agentName}
+  const configuration = <TaskConfigurationDetails {...version} nextRunAt={task.nextRunAt} mode={task.background ? "durable" : mode} agentName={agentName}
     question={version.configuration.trigger.investigation.question} procedure={version.configuration.instructions} />;
   const policy = version.configuration.notificationPolicy;
   const destination = policy.kind === "none" ? undefined : policy.destination;
@@ -253,11 +253,11 @@ export function TaskPanel({ task, version, current, refresh, handoff, suggestedT
     <p role="status">{task.status} · Version {version.ordinal} · {agentName} v{version.composition.agentProfileVersion}</p>
     <p>{scheduleLabel(version.configuration.trigger.schedule)} · {version.scope.resource.split(":").at(-1)} · {version.scope.region}</p>
     <p>Next run {task.nextRunAt ?? "none"} · Last run {task.lastRunAt ?? "none"}</p>
-    <p>{mode === "mock" ? "Browser replay" : "Simulated graph"} · {taskNotificationLabel(version.configuration.notificationPolicy)}</p>
+    <p>{task.background ? "Background execution" : mode === "mock" ? "Browser replay" : "Simulated graph"} · {taskNotificationLabel(version.configuration.notificationPolicy)}</p>
     {version.configuration.condition.kind !== "unconditional" && <p>{taskConditionLabel(version.configuration.condition)}</p>}
     {task.reason && <p role="status">{task.reason.replaceAll("_", " ").toLowerCase()}</p>}
     <div className="actions">
-      {(!management || task.actions.includes("version") || task.status === "active") && <button type="button" onClick={() => setOpen(true)}>Open task editor</button>}
+      {(task.actions.includes("version") || !task.background && (!management || task.status === "active")) && <button type="button" onClick={() => setOpen(true)}>Open task editor</button>}
       {!management && <button type="button" className="secondary" aria-expanded={history} onClick={() => setHistory(value => !value)}>{history ? "Hide run history" : "View run history"}</button>}
       {!open && !handoff && actions}
       {!management && <a href={taskHref({ kind: "task", ws, generation: task.generation, id: task.id })}>Manage task</a>}

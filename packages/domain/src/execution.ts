@@ -56,7 +56,17 @@ export type ExecutionTerminalOutcome =
   | { readonly status: "failed"; readonly code: ExecutionFailureCode; readonly message: string }
   | { readonly status: "cancelled" };
 
+/** Persisted server identity for one consent and immutable task version. */
+export interface BackgroundTaskExecution {
+  readonly principalId: string;
+  readonly taskId: string;
+  readonly taskVersionId: string;
+  readonly taskRunId: string;
+  readonly consentRevision: number;
+}
+
 export interface ExecutionRecord {
+  readonly background?: BackgroundTaskExecution | undefined;
   readonly trigger?: { triggerId: string; version: number; occurrenceId: string } | undefined;
   readonly id: string;
   readonly organisationId: string;

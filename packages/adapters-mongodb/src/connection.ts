@@ -36,6 +36,7 @@ export class MongoInfrastructure {
   private closing?: Promise<void>;
   private constructor(private readonly client: MongoClient, readonly db: Db,
     private readonly config: ReturnType<typeof settings>, private readonly observe: Observer) {}
+  get environment() { return this.config.environment; }
 
   static async open(input: MongoSettings, observe: Observer = () => {}) {
     const config = settings(input);

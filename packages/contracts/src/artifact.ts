@@ -3,6 +3,7 @@ import { artifactIdPattern, artifactKinds, artifactLimits, fitsUtf8, reportExpor
 import { TriggerIdDto as id, TriggerRevisionDto } from "./trigger";
 import { VersionedReferenceDto } from "./agent-composition";
 import { ConnectorGrantTargetDto } from "./connector-governance";
+import { BackgroundTaskExecutionDto } from "./execution";
 import { InvestigationReportDto } from "./investigation";
 import { LambdaReportDto } from "./scout";
 import { KnowledgeCitationDto } from "./knowledge-resources";
@@ -30,8 +31,10 @@ const authority = z.object({ invocationId: digest, connectorId: id, credentialVe
   delegationIds: z.array(id).max(32), consentIds: z.array(id).max(32) }).strict();
 const pointer = KnowledgeCitationDto.pick({ workspaceId: true, collectionId: true, documentId: true, revisionId: true, chunkId: true });
 export const InvestigationProvenanceDto = z.object({ ...profile, source: ArtifactSourceDto.options[0],
+  background: BackgroundTaskExecutionDto.optional(),
   evidence: z.array(InvestigationReportDto.shape.evidence.element.pick({ id: true, invocationId: true, attemptId: true, resultRef: true })).max(16),
-  authorities: z.array(authority).max(64), citations: z.array(pointer).max(3) }).strict();
+  authorities: z.array(authority).max(64), citations: z.array(pointer).max(3) }).strict()
+  .transform(({ background,...provenance }) => background ? { ...provenance,background } : provenance);
 export const ScoutProvenanceDto = z.object({ ...profile, source: ArtifactSourceDto.options[1], triggerVersion: positive,
   reportId: LambdaReportDto.shape.id, bindings: z.array(ConnectorGrantTargetDto.extend({ connectorId: id, consentId: id,
     credentialVersion: positive, delegationId: id.nullable() })).min(1).max(32), occurrenceIds: z.array(id).max(256), observations: z.array(z.object({

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { deliveryReasons, deliveryStatuses, taskConditionMetrics, taskConditionOperators, taskConditionTransitions, taskEvaluationReasons,
   taskMetrics, taskMetricUnits, taskMonitoringLimits, taskVerdicts, type TaskPredicate } from "@agentcontext/domain";
 import { LambdaWindowDto } from "./lambda-tools";
-import { awsRegions, lambdaResourcePattern } from "@agentcontext/domain";
+import { awsSetupRegions, lambdaResourcePattern } from "@agentcontext/domain";
 import { IanaTimeZoneDto, LocalMinuteDto, TriggerIdDto } from "./trigger";
 
 export { deliveryStatuses, taskConditionMetrics, taskMetricUnits, taskMonitoringLimits } from "@agentcontext/domain";
@@ -38,7 +38,7 @@ export const TaskNotificationPolicyDto = z.discriminatedUnion("kind", [
 ]);
 const evidence = z.array(z.object({ source: z.enum(["tool", "browser-replay"]), ref: z.string().min(1).max(160),
   invocationId: z.string().regex(/^[a-f0-9]{64}$/u).nullable(), resourceId: z.string().regex(lambdaResourcePattern),
-  region: z.enum(awsRegions), window: LambdaWindowDto.nullable(), observedAt: instant }).strict()).max(taskMonitoringLimits.evidence);
+  region: z.enum(awsSetupRegions), window: LambdaWindowDto.nullable(), observedAt: instant }).strict()).max(taskMonitoringLimits.evidence);
 export const TaskEvaluationDto = z.object({ verdict, reason: z.enum(taskEvaluationReasons), evaluatedAt: instant,
   predicates: z.array(z.object({ metric, observed: z.number().finite().nullable(), verdict }).strict()).max(taskMonitoringLimits.predicates),
   evidence, transition: z.enum(taskConditionTransitions), episodeId: TriggerIdDto.nullable(), notificationId: TriggerIdDto.nullable() }).strict();

@@ -316,7 +316,10 @@ it("preserves the complete migration 012 registry while adding operational index
     await applyMigrations(f.runtime, clock);
     const after = await migrationStatus(f.db);
     expect(after?.applied.slice(0, 12)).toEqual(published);
-    expect(after?.applied.at(-1)).toMatchObject({ version: 13, id: "013-atlassian-operational-authority" });
+    expect(after?.applied.slice(-2)).toMatchObject([
+      { version: 13, id: "013-atlassian-operational-authority" },
+      { version: 14, id: "014-durable-task-delivery" }
+    ]);
     await verifyIndexes(f.db);
   } finally { await f.close(); }
 }, 30_000);

@@ -1,17 +1,16 @@
+import { PlatformNotFoundError } from "@agentcontext/application";
 import { apiContract } from "@agentcontext/contracts";
 import type { Handler, TransportDependencies, TransportRequest } from "../index";
 import { executionMutationActor, invalid, parseBody } from "../validation";
 
-export function taskOperations(deps: Pick<TransportDependencies, "investigationContext">) {
-  async function context(request: TransportRequest, mutation: boolean) {
-    const { tasks, notifications, authentication } = await deps.investigationContext();
-    if (mutation) return { tasks, notifications, ...await executionMutationActor(request, authentication) };
-    const { user, current } = await authentication.observationSession(request.sessionToken ?? "");
-    return { tasks, notifications, current, actor: { principalId: user.id, organisationId: user.organisationId, requestId: request.requestId } };
-  }
-  function reply(status: number, result: { data: unknown; current(): boolean }, sessionCurrent: () => boolean) {
-    return { status, body: { data: result.data }, sessionCurrent, disclosureCurrent: result.current };
-  }
+const durableConsentUnavailable: Handler = async () => {
+  throw new PlatformNotFoundError("Durable background task authority unavailable");
+};
+
+export function notificationOperations(context: (request: TransportRequest, mutation: boolean) =>
+  Promise<{ notifications: Awaited<ReturnType<TransportDependencies["investigationContext"]>>["notifications"];
+    actor: { principalId: string; organisationId: string; requestId: string }; current(): boolean }>) {
+  const reply = taskReply;
   return {
     listTaskNotifications: async request => {
       const { notifications, actor, current } = await context(request, false), route = apiContract.listTaskNotifications;
@@ -55,6 +54,26 @@ export function taskOperations(deps: Pick<TransportDependencies, "investigationC
       if (!params.success) return invalid();
       return reply(200, await notifications.deleteConversation(actor, params.data.id, params.data.conversationId, current), current);
     },
+  } satisfies Record<string, Handler>;
+}
+
+function taskReply(status: number, result: { data: unknown; current(): boolean }, sessionCurrent: () => boolean) {
+  return { status, body: { data: result.data }, sessionCurrent, disclosureCurrent: result.current };
+}
+
+export function taskOperations(deps: Pick<TransportDependencies, "investigationContext">) {
+  async function context(request: TransportRequest, mutation: boolean) {
+    const { tasks, notifications, authentication } = await deps.investigationContext();
+    if (mutation) return { tasks, notifications, ...await executionMutationActor(request, authentication) };
+    const { user, current } = await authentication.observationSession(request.sessionToken ?? "");
+    return { tasks, notifications, current, actor: { principalId: user.id, organisationId: user.organisationId, requestId: request.requestId } };
+  }
+  const reply = taskReply;
+  return {
+    ...notificationOperations(context),
+    reviewTaskBackground: durableConsentUnavailable,
+    confirmTaskBackground: durableConsentUnavailable,
+    revokeTaskBackground: durableConsentUnavailable,
     getTaskOptions: async request => {
       const { tasks, actor, current } = await context(request, false);
       const params = apiContract.getTaskOptions.pathParams.safeParse(request.params);
@@ -128,6 +147,6 @@ export function taskOperations(deps: Pick<TransportDependencies, "investigationC
       return reply(202, await tasks.webhook(actor, params.data.id, params.data.taskId, body.data, current), current);
     }
   } satisfies Record<"getTaskOptions" | "recoverTaskCreation" | "listTasks" | "reviewTask" | "createTask" | "getTask" | "listTaskVersions" | "versionTask" | "changeTaskLifecycle" |
-    "runTaskNow" | "listTaskRuns" | "simulateTaskWebhook" | "listTaskNotifications" | "getTaskNotification" | "markTaskNotificationRead" |
+    "reviewTaskBackground" | "confirmTaskBackground" | "revokeTaskBackground" | "runTaskNow" | "listTaskRuns" | "simulateTaskWebhook" | "listTaskNotifications" | "getTaskNotification" | "markTaskNotificationRead" |
     "getInteractionDestination" | "createNotificationConversation" | "listConversationNotifications" | "deleteNotificationConversation", Handler>;
 }
