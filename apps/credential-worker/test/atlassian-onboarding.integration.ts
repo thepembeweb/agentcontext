@@ -2228,7 +2228,7 @@ async function admittedTask(t: TestFixture) {
 }
 
 async function foregroundTaskFixture(t: TestFixture) {
-  const { binding } = await jiraTaskProposalFixture(t, { creation: true });
+  const { binding, execution } = await jiraTaskProposalFixture(t, { creation: true });
   const { organisationId, workspaceId } = t.f.actor;
   const attach = () => t.attach(t.f.runtime, t.f.runtime, { operationalFixtures: true, jiraExecutionAuthority,
     currentApplication: () => writeApplication(t.f.database) });
@@ -2244,21 +2244,21 @@ async function foregroundTaskFixture(t: TestFixture) {
     return reviewer.jiraTask!({ operation: "resolve-jira-task-approval", executionId,
       resolution: { expectedRevision: pending.approval!.revision, decision: "approved", reason: "reviewed" } });
   };
-  return { api, attach, setup, preparation, prepare, record, approve };
+  return { api, attach, setup, preparation, prepare, record, approve, queuedExecutionId: execution.id };
 }
 
 it.each(["before approval", "after approval", "after worker restart"] as const)(
   "M6.10f-R01 closes foreground expiry %s without a provider dispatch", async phase => {
     const t = await fixture();
     try {
-      const { api, attach, prepare, preparation, record, approve } = await foregroundTaskFixture(t);
+      const { api, attach, prepare, preparation, record, approve, queuedExecutionId } = await foregroundTaskFixture(t);
       const sender = vi.fn<AtlassianSender>(async () => taskCreated());
       jiraTaskSender(t, { createTask: sender });
       const { executionId } = await prepare();
       const store = new MongoExecutionStore(t.f.runtime, t.f.actor, 1, jiraExecutionAuthority, t.testClock, { next: prefix => prefix + "-r01" });
       expect(await store.acquireLease(executionId, "ordinary", 1000)).toEqual({ status: "obsolete" });
       expect(await store.reconcileDelivery(executionId, 0, "ordinary-r01")).toBe("ineligible");
-      expect((await store.recoveryPage()).items).toEqual([]);
+      expect((await store.recoveryPage()).items.map(item => item.executionId)).toEqual([queuedExecutionId]);
       const start = await t.f.db.collection("exec_starts").findOne({ executionId });
       const input = await store.content(executionId, "input");
       expect(input).not.toBeNull();
