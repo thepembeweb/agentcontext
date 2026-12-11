@@ -1,0 +1,4834 @@
+{
+ "Description": "AgentContext M7.1 internal pilot foundation\nAgentContext M6.5 Standard execution delivery and scoped identity policies",
+ "AWSTemplateFormatVersion": "2010-09-09",
+ "Parameters": {
+  "DeploymentApproval": {
+   "Type": "String",
+   "Default": "review-only",
+   "AllowedValues": [
+    "review-only"
+   ],
+   "Description": "Requires recorded owner approval. The offline review template can never deploy."
+  },
+  "NetworkPrimaryZone73B7259B": {
+   "Type": "String",
+   "Default": "us-east-1a",
+   "AllowedValues": [
+    "us-east-1a"
+   ]
+  },
+  "NetworkIngressZone331F09F5": {
+   "Type": "String",
+   "Default": "us-east-1b",
+   "AllowedValues": [
+    "us-east-1b"
+   ]
+  }
+ },
+ "Rules": {
+  "RequireOwnerApproval": {
+   "Assertions": [
+    {
+     "Assert": {
+      "Fn::Equals": [
+       {
+        "Ref": "DeploymentApproval"
+       },
+       "owner-approved"
+      ]
+     },
+     "AssertDescription": "Review assemblies are blocked. Deployment requires recorded owner approval."
+    }
+   ]
+  }
+ },
+ "Resources": {
+  "NetworkVpc7FB7348F": {
+   "Type": "AWS::EC2::VPC",
+   "Properties": {
+    "CidrBlock": "10.100.0.0/24",
+    "EnableDnsHostnames": true,
+    "EnableDnsSupport": true,
+    "InstanceTenancy": "default",
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Name",
+      "Value": "Pilot/Network/Vpc"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ]
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Network/Vpc/Resource"
+   }
+  },
+  "NetworkVpcpilotSubnet1SubnetC52769EC": {
+   "Type": "AWS::EC2::Subnet",
+   "Properties": {
+    "AvailabilityZone": {
+     "Ref": "NetworkPrimaryZone73B7259B"
+    },
+    "CidrBlock": "10.100.0.0/26",
+    "MapPublicIpOnLaunch": false,
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "aws-cdk:subnet-name",
+      "Value": "pilot"
+     },
+     {
+      "Key": "aws-cdk:subnet-type",
+      "Value": "Isolated"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Name",
+      "Value": "Pilot/Network/Vpc/pilotSubnet1"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ],
+    "VpcId": {
+     "Ref": "NetworkVpc7FB7348F"
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Network/Vpc/pilotSubnet1/Subnet"
+   }
+  },
+  "NetworkVpcpilotSubnet1RouteTable7ABB9022": {
+   "Type": "AWS::EC2::RouteTable",
+   "Properties": {
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Name",
+      "Value": "Pilot/Network/Vpc/pilotSubnet1"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ],
+    "VpcId": {
+     "Ref": "NetworkVpc7FB7348F"
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Network/Vpc/pilotSubnet1/RouteTable"
+   }
+  },
+  "NetworkVpcpilotSubnet1RouteTableAssociationDDFE90DC": {
+   "Type": "AWS::EC2::SubnetRouteTableAssociation",
+   "Properties": {
+    "RouteTableId": {
+     "Ref": "NetworkVpcpilotSubnet1RouteTable7ABB9022"
+    },
+    "SubnetId": {
+     "Ref": "NetworkVpcpilotSubnet1SubnetC52769EC"
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Network/Vpc/pilotSubnet1/RouteTableAssociation"
+   }
+  },
+  "NetworkVpcpilotSubnet2SubnetD5857FC4": {
+   "Type": "AWS::EC2::Subnet",
+   "Properties": {
+    "AvailabilityZone": {
+     "Ref": "NetworkIngressZone331F09F5"
+    },
+    "CidrBlock": "10.100.0.64/26",
+    "MapPublicIpOnLaunch": false,
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "aws-cdk:subnet-name",
+      "Value": "pilot"
+     },
+     {
+      "Key": "aws-cdk:subnet-type",
+      "Value": "Isolated"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Name",
+      "Value": "Pilot/Network/Vpc/pilotSubnet2"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ],
+    "VpcId": {
+     "Ref": "NetworkVpc7FB7348F"
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Network/Vpc/pilotSubnet2/Subnet"
+   }
+  },
+  "NetworkVpcpilotSubnet2RouteTable695DE024": {
+   "Type": "AWS::EC2::RouteTable",
+   "Properties": {
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Name",
+      "Value": "Pilot/Network/Vpc/pilotSubnet2"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ],
+    "VpcId": {
+     "Ref": "NetworkVpc7FB7348F"
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Network/Vpc/pilotSubnet2/RouteTable"
+   }
+  },
+  "NetworkVpcpilotSubnet2RouteTableAssociation55996CBA": {
+   "Type": "AWS::EC2::SubnetRouteTableAssociation",
+   "Properties": {
+    "RouteTableId": {
+     "Ref": "NetworkVpcpilotSubnet2RouteTable695DE024"
+    },
+    "SubnetId": {
+     "Ref": "NetworkVpcpilotSubnet2SubnetD5857FC4"
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Network/Vpc/pilotSubnet2/RouteTableAssociation"
+   }
+  },
+  "NetworkVpcEcrApi2346E672": {
+   "Type": "AWS::EC2::VPCEndpoint",
+   "Properties": {
+    "PrivateDnsEnabled": true,
+    "SecurityGroupIds": [
+     {
+      "Fn::GetAtt": [
+       "NetworkServiceEndpointsFB7A06AA",
+       "GroupId"
+      ]
+     }
+    ],
+    "ServiceName": "com.amazonaws.us-east-1.ecr.api",
+    "SubnetIds": [
+     {
+      "Ref": "NetworkVpcpilotSubnet1SubnetC52769EC"
+     }
+    ],
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Name",
+      "Value": "Pilot/Network/Vpc"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ],
+    "VpcEndpointType": "Interface",
+    "VpcId": {
+     "Ref": "NetworkVpc7FB7348F"
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Network/Vpc/EcrApi/Resource"
+   }
+  },
+  "NetworkVpcEcrDocker3B9231AE": {
+   "Type": "AWS::EC2::VPCEndpoint",
+   "Properties": {
+    "PrivateDnsEnabled": true,
+    "SecurityGroupIds": [
+     {
+      "Fn::GetAtt": [
+       "NetworkServiceEndpointsFB7A06AA",
+       "GroupId"
+      ]
+     }
+    ],
+    "ServiceName": "com.amazonaws.us-east-1.ecr.dkr",
+    "SubnetIds": [
+     {
+      "Ref": "NetworkVpcpilotSubnet1SubnetC52769EC"
+     }
+    ],
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Name",
+      "Value": "Pilot/Network/Vpc"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ],
+    "VpcEndpointType": "Interface",
+    "VpcId": {
+     "Ref": "NetworkVpc7FB7348F"
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Network/Vpc/EcrDocker/Resource"
+   }
+  },
+  "NetworkVpcLogs87827AD6": {
+   "Type": "AWS::EC2::VPCEndpoint",
+   "Properties": {
+    "PrivateDnsEnabled": true,
+    "SecurityGroupIds": [
+     {
+      "Fn::GetAtt": [
+       "NetworkServiceEndpointsFB7A06AA",
+       "GroupId"
+      ]
+     }
+    ],
+    "ServiceName": "com.amazonaws.us-east-1.logs",
+    "SubnetIds": [
+     {
+      "Ref": "NetworkVpcpilotSubnet1SubnetC52769EC"
+     }
+    ],
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Name",
+      "Value": "Pilot/Network/Vpc"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ],
+    "VpcEndpointType": "Interface",
+    "VpcId": {
+     "Ref": "NetworkVpc7FB7348F"
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Network/Vpc/Logs/Resource"
+   }
+  },
+  "NetworkVpcSqs5F6BD5C0": {
+   "Type": "AWS::EC2::VPCEndpoint",
+   "Properties": {
+    "PrivateDnsEnabled": true,
+    "SecurityGroupIds": [
+     {
+      "Fn::GetAtt": [
+       "NetworkServiceEndpointsFB7A06AA",
+       "GroupId"
+      ]
+     }
+    ],
+    "ServiceName": "com.amazonaws.us-east-1.sqs",
+    "SubnetIds": [
+     {
+      "Ref": "NetworkVpcpilotSubnet1SubnetC52769EC"
+     }
+    ],
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Name",
+      "Value": "Pilot/Network/Vpc"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ],
+    "VpcEndpointType": "Interface",
+    "VpcId": {
+     "Ref": "NetworkVpc7FB7348F"
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Network/Vpc/Sqs/Resource"
+   }
+  },
+  "NetworkVpcBootstrap4EAF3683": {
+   "Type": "AWS::EC2::VPCEndpoint",
+   "Properties": {
+    "PrivateDnsEnabled": true,
+    "SecurityGroupIds": [
+     {
+      "Fn::GetAtt": [
+       "NetworkServiceEndpointsFB7A06AA",
+       "GroupId"
+      ]
+     }
+    ],
+    "ServiceName": "com.amazonaws.us-east-1.secretsmanager",
+    "SubnetIds": [
+     {
+      "Ref": "NetworkVpcpilotSubnet1SubnetC52769EC"
+     }
+    ],
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Name",
+      "Value": "Pilot/Network/Vpc"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ],
+    "VpcEndpointType": "Interface",
+    "VpcId": {
+     "Ref": "NetworkVpc7FB7348F"
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Network/Vpc/Bootstrap/Resource"
+   }
+  },
+  "NetworkVpcS334FC449B": {
+   "Type": "AWS::EC2::VPCEndpoint",
+   "Properties": {
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": [
+        "s3:GetBucketPublicAccessBlock",
+        "s3:GetBucketVersioning"
+       ],
+       "Effect": "Allow",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": {
+        "Fn::GetAtt": [
+         "ArtifactsBucket88671897",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": "s3:GetObject",
+       "Effect": "Allow",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          {
+           "Fn::GetAtt": [
+            "ArtifactsBucket88671897",
+            "Arn"
+           ]
+          },
+          "/review-example/artifacts/0123012301230123012301230123012301230123012301230123012301230123/*"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": "s3:PutObject",
+       "Effect": "Allow",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          {
+           "Fn::GetAtt": [
+            "ArtifactsBucket88671897",
+            "Arn"
+           ]
+          },
+          "/review-example/artifacts/0123012301230123012301230123012301230123012301230123012301230123/*"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": "s3:DeleteObjectVersion",
+       "Effect": "Allow",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          {
+           "Fn::GetAtt": [
+            "ArtifactsBucket88671897",
+            "Arn"
+           ]
+          },
+          "/review-example/artifacts/0123012301230123012301230123012301230123012301230123012301230123/*"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": "s3:ListBucket",
+       "Effect": "Allow",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": {
+        "Fn::GetAtt": [
+         "ArtifactsBucket88671897",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": "s3:GetObject",
+       "Effect": "Allow",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          "arn:",
+          {
+           "Ref": "AWS::Partition"
+          },
+          ":s3:::prod-us-east-1-starport-layer-bucket/*"
+         ]
+        ]
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "RouteTableIds": [
+     {
+      "Ref": "NetworkVpcpilotSubnet1RouteTable7ABB9022"
+     },
+     {
+      "Ref": "NetworkVpcpilotSubnet2RouteTable695DE024"
+     }
+    ],
+    "ServiceName": {
+     "Fn::Join": [
+      "",
+      [
+       "com.amazonaws.",
+       {
+        "Ref": "AWS::Region"
+       },
+       ".s3"
+      ]
+     ]
+    },
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Name",
+      "Value": "Pilot/Network/Vpc"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ],
+    "VpcEndpointType": "Gateway",
+    "VpcId": {
+     "Ref": "NetworkVpc7FB7348F"
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Network/Vpc/S3/Resource"
+   }
+  },
+  "NetworkPeer0B3B3EF7": {
+   "Type": "AWS::EC2::VPCPeeringConnection",
+   "Properties": {
+    "PeerOwnerId": "111122223333",
+    "PeerVpcId": "vpc-00000000000000001",
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Name",
+      "Value": "ac-internal-review-example-peer"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ],
+    "VpcId": {
+     "Ref": "NetworkVpc7FB7348F"
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Network/Peer"
+   }
+  },
+  "NetworkPeerRoute15C820D45": {
+   "Type": "AWS::EC2::Route",
+   "Properties": {
+    "DestinationCidrBlock": "10.90.0.0/16",
+    "RouteTableId": {
+     "Ref": "NetworkVpcpilotSubnet1RouteTable7ABB9022"
+    },
+    "VpcPeeringConnectionId": {
+     "Ref": "NetworkPeer0B3B3EF7"
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Network/PeerRoute1"
+   }
+  },
+  "NetworkPeerRoute2E954B45E": {
+   "Type": "AWS::EC2::Route",
+   "Properties": {
+    "DestinationCidrBlock": "10.90.0.0/16",
+    "RouteTableId": {
+     "Ref": "NetworkVpcpilotSubnet2RouteTable695DE024"
+    },
+    "VpcPeeringConnectionId": {
+     "Ref": "NetworkPeer0B3B3EF7"
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Network/PeerRoute2"
+   }
+  },
+  "NetworkIngressFE0359B0": {
+   "Type": "AWS::EC2::SecurityGroup",
+   "Properties": {
+    "GroupDescription": "Pilot/Network/Ingress",
+    "SecurityGroupIngress": [
+     {
+      "CidrIp": "10.90.1.0/24",
+      "Description": "Approved pilot clients",
+      "FromPort": 443,
+      "IpProtocol": "tcp",
+      "ToPort": 443
+     }
+    ],
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ],
+    "VpcId": {
+     "Ref": "NetworkVpc7FB7348F"
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Network/Ingress/Resource"
+   }
+  },
+  "NetworkIngresstoPilotNetworkApiDB62A9788080A71C1FEB": {
+   "Type": "AWS::EC2::SecurityGroupEgress",
+   "Properties": {
+    "Description": "Private API target",
+    "DestinationSecurityGroupId": {
+     "Fn::GetAtt": [
+      "NetworkApi12AD6A44",
+      "GroupId"
+     ]
+    },
+    "FromPort": 8080,
+    "GroupId": {
+     "Fn::GetAtt": [
+      "NetworkIngressFE0359B0",
+      "GroupId"
+     ]
+    },
+    "IpProtocol": "tcp",
+    "ToPort": 8080
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Network/Ingress/to PilotNetworkApiDB62A978:8080"
+   }
+  },
+  "NetworkServiceEndpointsFB7A06AA": {
+   "Type": "AWS::EC2::SecurityGroup",
+   "Properties": {
+    "GroupDescription": "Pilot/Network/ServiceEndpoints",
+    "SecurityGroupEgress": [
+     {
+      "CidrIp": "255.255.255.255/32",
+      "Description": "Disallow all traffic",
+      "FromPort": 252,
+      "IpProtocol": "icmp",
+      "ToPort": 86
+     }
+    ],
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ],
+    "VpcId": {
+     "Ref": "NetworkVpc7FB7348F"
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Network/ServiceEndpoints/Resource"
+   }
+  },
+  "NetworkServiceEndpointsfromPilotNetworkApiDB62A9784439B90665E": {
+   "Type": "AWS::EC2::SecurityGroupIngress",
+   "Properties": {
+    "Description": "Regional AWS interface endpoints",
+    "FromPort": 443,
+    "GroupId": {
+     "Fn::GetAtt": [
+      "NetworkServiceEndpointsFB7A06AA",
+      "GroupId"
+     ]
+    },
+    "IpProtocol": "tcp",
+    "SourceSecurityGroupId": {
+     "Fn::GetAtt": [
+      "NetworkApi12AD6A44",
+      "GroupId"
+     ]
+    },
+    "ToPort": 443
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Network/ServiceEndpoints/from PilotNetworkApiDB62A978:443"
+   }
+  },
+  "NetworkServiceEndpointsfromPilotNetworkPublisher237F6F16443787081F1": {
+   "Type": "AWS::EC2::SecurityGroupIngress",
+   "Properties": {
+    "Description": "Regional AWS interface endpoints",
+    "FromPort": 443,
+    "GroupId": {
+     "Fn::GetAtt": [
+      "NetworkServiceEndpointsFB7A06AA",
+      "GroupId"
+     ]
+    },
+    "IpProtocol": "tcp",
+    "SourceSecurityGroupId": {
+     "Fn::GetAtt": [
+      "NetworkPublisher00772690",
+      "GroupId"
+     ]
+    },
+    "ToPort": 443
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Network/ServiceEndpoints/from PilotNetworkPublisher237F6F16:443"
+   }
+  },
+  "NetworkServiceEndpointsfromPilotNetworkExecution582871FF443EF55B376": {
+   "Type": "AWS::EC2::SecurityGroupIngress",
+   "Properties": {
+    "Description": "Regional AWS interface endpoints",
+    "FromPort": 443,
+    "GroupId": {
+     "Fn::GetAtt": [
+      "NetworkServiceEndpointsFB7A06AA",
+      "GroupId"
+     ]
+    },
+    "IpProtocol": "tcp",
+    "SourceSecurityGroupId": {
+     "Fn::GetAtt": [
+      "NetworkExecution8198257F",
+      "GroupId"
+     ]
+    },
+    "ToPort": 443
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Network/ServiceEndpoints/from PilotNetworkExecution582871FF:443"
+   }
+  },
+  "NetworkServiceEndpointsfromPilotNetworkCredentialD7DEF92F443AB8FF323": {
+   "Type": "AWS::EC2::SecurityGroupIngress",
+   "Properties": {
+    "Description": "Regional AWS interface endpoints",
+    "FromPort": 443,
+    "GroupId": {
+     "Fn::GetAtt": [
+      "NetworkServiceEndpointsFB7A06AA",
+      "GroupId"
+     ]
+    },
+    "IpProtocol": "tcp",
+    "SourceSecurityGroupId": {
+     "Fn::GetAtt": [
+      "NetworkCredentialA29B1400",
+      "GroupId"
+     ]
+    },
+    "ToPort": 443
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Network/ServiceEndpoints/from PilotNetworkCredentialD7DEF92F:443"
+   }
+  },
+  "NetworkApi12AD6A44": {
+   "Type": "AWS::EC2::SecurityGroup",
+   "Properties": {
+    "GroupDescription": "Pilot/Network/Api",
+    "SecurityGroupEgress": [
+     {
+      "CidrIp": "10.90.2.0/24",
+      "Description": "Approved private MongoDB nodes",
+      "FromPort": 27017,
+      "IpProtocol": "tcp",
+      "ToPort": 27017
+     }
+    ],
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ],
+    "VpcId": {
+     "Ref": "NetworkVpc7FB7348F"
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Network/Api/Resource"
+   }
+  },
+  "NetworkApifromPilotNetworkIngress1E0A5F26808012E36617": {
+   "Type": "AWS::EC2::SecurityGroupIngress",
+   "Properties": {
+    "Description": "Private API target",
+    "FromPort": 8080,
+    "GroupId": {
+     "Fn::GetAtt": [
+      "NetworkApi12AD6A44",
+      "GroupId"
+     ]
+    },
+    "IpProtocol": "tcp",
+    "SourceSecurityGroupId": {
+     "Fn::GetAtt": [
+      "NetworkIngressFE0359B0",
+      "GroupId"
+     ]
+    },
+    "ToPort": 8080
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Network/Api/from PilotNetworkIngress1E0A5F26:8080"
+   }
+  },
+  "NetworkApitoPilotNetworkServiceEndpoints2CF2B47B443D5D40F1B": {
+   "Type": "AWS::EC2::SecurityGroupEgress",
+   "Properties": {
+    "Description": "Regional AWS interface endpoints",
+    "DestinationSecurityGroupId": {
+     "Fn::GetAtt": [
+      "NetworkServiceEndpointsFB7A06AA",
+      "GroupId"
+     ]
+    },
+    "FromPort": 443,
+    "GroupId": {
+     "Fn::GetAtt": [
+      "NetworkApi12AD6A44",
+      "GroupId"
+     ]
+    },
+    "IpProtocol": "tcp",
+    "ToPort": 443
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Network/Api/to PilotNetworkServiceEndpoints2CF2B47B:443"
+   }
+  },
+  "NetworkApitopl00000000443B9095599": {
+   "Type": "AWS::EC2::SecurityGroupEgress",
+   "Properties": {
+    "Description": "Regional S3 gateway",
+    "DestinationPrefixListId": "pl-00000000",
+    "FromPort": 443,
+    "GroupId": {
+     "Fn::GetAtt": [
+      "NetworkApi12AD6A44",
+      "GroupId"
+     ]
+    },
+    "IpProtocol": "tcp",
+    "ToPort": 443
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Network/Api/to pl-00000000:443"
+   }
+  },
+  "NetworkPublisher00772690": {
+   "Type": "AWS::EC2::SecurityGroup",
+   "Properties": {
+    "GroupDescription": "Pilot/Network/Publisher",
+    "SecurityGroupEgress": [
+     {
+      "CidrIp": "10.90.2.0/24",
+      "Description": "Approved private MongoDB nodes",
+      "FromPort": 27017,
+      "IpProtocol": "tcp",
+      "ToPort": 27017
+     }
+    ],
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ],
+    "VpcId": {
+     "Ref": "NetworkVpc7FB7348F"
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Network/Publisher/Resource"
+   }
+  },
+  "NetworkPublishertoPilotNetworkServiceEndpoints2CF2B47B443AE12DA24": {
+   "Type": "AWS::EC2::SecurityGroupEgress",
+   "Properties": {
+    "Description": "Regional AWS interface endpoints",
+    "DestinationSecurityGroupId": {
+     "Fn::GetAtt": [
+      "NetworkServiceEndpointsFB7A06AA",
+      "GroupId"
+     ]
+    },
+    "FromPort": 443,
+    "GroupId": {
+     "Fn::GetAtt": [
+      "NetworkPublisher00772690",
+      "GroupId"
+     ]
+    },
+    "IpProtocol": "tcp",
+    "ToPort": 443
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Network/Publisher/to PilotNetworkServiceEndpoints2CF2B47B:443"
+   }
+  },
+  "NetworkPublishertopl0000000044337B569F5": {
+   "Type": "AWS::EC2::SecurityGroupEgress",
+   "Properties": {
+    "Description": "Regional S3 gateway",
+    "DestinationPrefixListId": "pl-00000000",
+    "FromPort": 443,
+    "GroupId": {
+     "Fn::GetAtt": [
+      "NetworkPublisher00772690",
+      "GroupId"
+     ]
+    },
+    "IpProtocol": "tcp",
+    "ToPort": 443
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Network/Publisher/to pl-00000000:443"
+   }
+  },
+  "NetworkExecution8198257F": {
+   "Type": "AWS::EC2::SecurityGroup",
+   "Properties": {
+    "GroupDescription": "Pilot/Network/Execution",
+    "SecurityGroupEgress": [
+     {
+      "CidrIp": "10.90.2.0/24",
+      "Description": "Approved private MongoDB nodes",
+      "FromPort": 27017,
+      "IpProtocol": "tcp",
+      "ToPort": 27017
+     }
+    ],
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ],
+    "VpcId": {
+     "Ref": "NetworkVpc7FB7348F"
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Network/Execution/Resource"
+   }
+  },
+  "NetworkExecutiontoPilotNetworkServiceEndpoints2CF2B47B4436A63F8DD": {
+   "Type": "AWS::EC2::SecurityGroupEgress",
+   "Properties": {
+    "Description": "Regional AWS interface endpoints",
+    "DestinationSecurityGroupId": {
+     "Fn::GetAtt": [
+      "NetworkServiceEndpointsFB7A06AA",
+      "GroupId"
+     ]
+    },
+    "FromPort": 443,
+    "GroupId": {
+     "Fn::GetAtt": [
+      "NetworkExecution8198257F",
+      "GroupId"
+     ]
+    },
+    "IpProtocol": "tcp",
+    "ToPort": 443
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Network/Execution/to PilotNetworkServiceEndpoints2CF2B47B:443"
+   }
+  },
+  "NetworkExecutiontopl000000004432C9FAE23": {
+   "Type": "AWS::EC2::SecurityGroupEgress",
+   "Properties": {
+    "Description": "Regional S3 gateway",
+    "DestinationPrefixListId": "pl-00000000",
+    "FromPort": 443,
+    "GroupId": {
+     "Fn::GetAtt": [
+      "NetworkExecution8198257F",
+      "GroupId"
+     ]
+    },
+    "IpProtocol": "tcp",
+    "ToPort": 443
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Network/Execution/to pl-00000000:443"
+   }
+  },
+  "NetworkCredentialA29B1400": {
+   "Type": "AWS::EC2::SecurityGroup",
+   "Properties": {
+    "GroupDescription": "Pilot/Network/Credential",
+    "SecurityGroupEgress": [
+     {
+      "CidrIp": "10.90.2.0/24",
+      "Description": "Approved private MongoDB nodes",
+      "FromPort": 27017,
+      "IpProtocol": "tcp",
+      "ToPort": 27017
+     }
+    ],
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ],
+    "VpcId": {
+     "Ref": "NetworkVpc7FB7348F"
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Network/Credential/Resource"
+   }
+  },
+  "NetworkCredentialtoPilotNetworkServiceEndpoints2CF2B47B443A4FB003E": {
+   "Type": "AWS::EC2::SecurityGroupEgress",
+   "Properties": {
+    "Description": "Regional AWS interface endpoints",
+    "DestinationSecurityGroupId": {
+     "Fn::GetAtt": [
+      "NetworkServiceEndpointsFB7A06AA",
+      "GroupId"
+     ]
+    },
+    "FromPort": 443,
+    "GroupId": {
+     "Fn::GetAtt": [
+      "NetworkCredentialA29B1400",
+      "GroupId"
+     ]
+    },
+    "IpProtocol": "tcp",
+    "ToPort": 443
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Network/Credential/to PilotNetworkServiceEndpoints2CF2B47B:443"
+   }
+  },
+  "NetworkCredentialtopl000000004436EC3595C": {
+   "Type": "AWS::EC2::SecurityGroupEgress",
+   "Properties": {
+    "Description": "Regional S3 gateway",
+    "DestinationPrefixListId": "pl-00000000",
+    "FromPort": 443,
+    "GroupId": {
+     "Fn::GetAtt": [
+      "NetworkCredentialA29B1400",
+      "GroupId"
+     ]
+    },
+    "IpProtocol": "tcp",
+    "ToPort": 443
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Network/Credential/to pl-00000000:443"
+   }
+  },
+  "ExecutionDLQ": {
+   "Type": "AWS::SQS::Queue",
+   "Properties": {
+    "MessageRetentionPeriod": 1209600,
+    "QueueName": {
+     "Fn::Sub": "ac-internal-review-example-execution-dead"
+    },
+    "RedriveAllowPolicy": {
+     "redrivePermission": "byQueue",
+     "sourceQueueArns": [
+      {
+       "Fn::Sub": "arn:${AWS::Partition}:sqs:${AWS::Region}:${AWS::AccountId}:ac-internal-review-example-execution"
+      }
+     ]
+    },
+    "SqsManagedSseEnabled": true,
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ]
+   },
+   "UpdateReplacePolicy": "Retain",
+   "DeletionPolicy": "Retain"
+  },
+  "ExecutionQueue": {
+   "Type": "AWS::SQS::Queue",
+   "Properties": {
+    "MessageRetentionPeriod": 345600,
+    "QueueName": "ac-internal-review-example-execution",
+    "ReceiveMessageWaitTimeSeconds": 10,
+    "RedrivePolicy": {
+     "deadLetterTargetArn": {
+      "Fn::GetAtt": [
+       "ExecutionDLQ",
+       "Arn"
+      ]
+     },
+     "maxReceiveCount": 8
+    },
+    "SqsManagedSseEnabled": true,
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ],
+    "VisibilityTimeout": 30
+   },
+   "UpdateReplacePolicy": "Retain",
+   "DeletionPolicy": "Retain"
+  },
+  "TransportSecurity": {
+   "Type": "AWS::SQS::QueuePolicy",
+   "Properties": {
+    "PolicyDocument": {
+     "Version": "2012-10-17",
+     "Statement": [
+      {
+       "Effect": "Deny",
+       "Principal": "*",
+       "Action": "sqs:*",
+       "Resource": [
+        {
+         "Fn::GetAtt": [
+          "ExecutionQueue",
+          "Arn"
+         ]
+        },
+        {
+         "Fn::GetAtt": [
+          "ExecutionDLQ",
+          "Arn"
+         ]
+        }
+       ],
+       "Condition": {
+        "Bool": {
+         "aws:SecureTransport": "false"
+        }
+       }
+      }
+     ]
+    },
+    "Queues": [
+     {
+      "Ref": "ExecutionQueue"
+     },
+     {
+      "Ref": "ExecutionDLQ"
+     }
+    ]
+   },
+   "UpdateReplacePolicy": "Retain",
+   "DeletionPolicy": "Retain"
+  },
+  "PublisherPolicy": {
+   "Type": "AWS::IAM::ManagedPolicy",
+   "Properties": {
+    "PolicyDocument": {
+     "Version": "2012-10-17",
+     "Statement": [
+      {
+       "Effect": "Allow",
+       "Action": [
+        "sqs:GetQueueAttributes"
+       ],
+       "Resource": [
+        {
+         "Fn::GetAtt": [
+          "ExecutionQueue",
+          "Arn"
+         ]
+        },
+        {
+         "Fn::GetAtt": [
+          "ExecutionDLQ",
+          "Arn"
+         ]
+        }
+       ]
+      },
+      {
+       "Effect": "Allow",
+       "Action": [
+        "sqs:SendMessage"
+       ],
+       "Resource": {
+        "Fn::GetAtt": [
+         "ExecutionQueue",
+         "Arn"
+        ]
+       }
+      }
+     ]
+    }
+   }
+  },
+  "WorkerPolicy": {
+   "Type": "AWS::IAM::ManagedPolicy",
+   "Properties": {
+    "PolicyDocument": {
+     "Version": "2012-10-17",
+     "Statement": [
+      {
+       "Effect": "Allow",
+       "Action": [
+        "sqs:GetQueueAttributes"
+       ],
+       "Resource": [
+        {
+         "Fn::GetAtt": [
+          "ExecutionQueue",
+          "Arn"
+         ]
+        },
+        {
+         "Fn::GetAtt": [
+          "ExecutionDLQ",
+          "Arn"
+         ]
+        }
+       ]
+      },
+      {
+       "Effect": "Allow",
+       "Action": [
+        "sqs:ReceiveMessage",
+        "sqs:DeleteMessage",
+        "sqs:ChangeMessageVisibility"
+       ],
+       "Resource": {
+        "Fn::GetAtt": [
+         "ExecutionQueue",
+         "Arn"
+        ]
+       }
+      }
+     ]
+    }
+   }
+  },
+  "OperatorPolicy": {
+   "Type": "AWS::IAM::ManagedPolicy",
+   "Properties": {
+    "PolicyDocument": {
+     "Version": "2012-10-17",
+     "Statement": [
+      {
+       "Effect": "Allow",
+       "Action": [
+        "sqs:GetQueueAttributes"
+       ],
+       "Resource": [
+        {
+         "Fn::GetAtt": [
+          "ExecutionQueue",
+          "Arn"
+         ]
+        },
+        {
+         "Fn::GetAtt": [
+          "ExecutionDLQ",
+          "Arn"
+         ]
+        }
+       ]
+      },
+      {
+       "Effect": "Allow",
+       "Action": [
+        "sqs:ReceiveMessage",
+        "sqs:ChangeMessageVisibility",
+        "sqs:DeleteMessage"
+       ],
+       "Resource": {
+        "Fn::GetAtt": [
+         "ExecutionDLQ",
+         "Arn"
+        ]
+       }
+      }
+     ]
+    }
+   }
+  },
+  "MessagingSchedulesD8BF246F": {
+   "Type": "AWS::Scheduler::ScheduleGroup",
+   "Properties": {
+    "Name": "ac-internal-review-example-schedules",
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ]
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Messaging/Schedules"
+   }
+  },
+  "MessagingWakeupDead77D07220": {
+   "Type": "AWS::SQS::Queue",
+   "Properties": {
+    "MessageRetentionPeriod": 1209600,
+    "QueueName": "ac-internal-review-example-wakeup-dead",
+    "RedriveAllowPolicy": {
+     "redrivePermission": "byQueue",
+     "sourceQueueArns": [
+      {
+       "Fn::Join": [
+        "",
+        [
+         "arn:",
+         {
+          "Ref": "AWS::Partition"
+         },
+         ":sqs:us-east-1:111122223333:ac-internal-review-example-wakeup"
+        ]
+       ]
+      }
+     ]
+    },
+    "SqsManagedSseEnabled": true,
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ]
+   },
+   "UpdateReplacePolicy": "Retain",
+   "DeletionPolicy": "Retain",
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Messaging/WakeupDead/Resource"
+   }
+  },
+  "MessagingWakeupDeadPolicy24986057": {
+   "Type": "AWS::SQS::QueuePolicy",
+   "Properties": {
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sqs:*",
+       "Condition": {
+        "Bool": {
+         "aws:SecureTransport": "false"
+        }
+       },
+       "Effect": "Deny",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": {
+        "Fn::GetAtt": [
+         "MessagingWakeupDead77D07220",
+         "Arn"
+        ]
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "Queues": [
+     {
+      "Ref": "MessagingWakeupDead77D07220"
+     }
+    ]
+   },
+   "UpdateReplacePolicy": "Retain",
+   "DeletionPolicy": "Retain",
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Messaging/WakeupDead/Policy/Resource"
+   }
+  },
+  "MessagingWakeupCC177F72": {
+   "Type": "AWS::SQS::Queue",
+   "Properties": {
+    "MessageRetentionPeriod": 345600,
+    "QueueName": "ac-internal-review-example-wakeup",
+    "RedrivePolicy": {
+     "deadLetterTargetArn": {
+      "Fn::GetAtt": [
+       "MessagingWakeupDead77D07220",
+       "Arn"
+      ]
+     },
+     "maxReceiveCount": 8
+    },
+    "SqsManagedSseEnabled": true,
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ]
+   },
+   "UpdateReplacePolicy": "Retain",
+   "DeletionPolicy": "Retain",
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Messaging/Wakeup/Resource"
+   }
+  },
+  "MessagingWakeupPolicyB92C2912": {
+   "Type": "AWS::SQS::QueuePolicy",
+   "Properties": {
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sqs:*",
+       "Condition": {
+        "Bool": {
+         "aws:SecureTransport": "false"
+        }
+       },
+       "Effect": "Deny",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": {
+        "Fn::GetAtt": [
+         "MessagingWakeupCC177F72",
+         "Arn"
+        ]
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "Queues": [
+     {
+      "Ref": "MessagingWakeupCC177F72"
+     }
+    ]
+   },
+   "UpdateReplacePolicy": "Retain",
+   "DeletionPolicy": "Retain",
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Messaging/Wakeup/Policy/Resource"
+   }
+  },
+  "MessagingSchedulerDeliveryAF894789": {
+   "Type": "AWS::IAM::Role",
+   "Properties": {
+    "AssumeRolePolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sts:AssumeRole",
+       "Condition": {
+        "StringEquals": {
+         "aws:SourceAccount": "111122223333"
+        },
+        "ArnEquals": {
+         "aws:SourceArn": {
+          "Fn::GetAtt": [
+           "MessagingSchedulesD8BF246F",
+           "Arn"
+          ]
+         }
+        }
+       },
+       "Effect": "Allow",
+       "Principal": {
+        "Service": "scheduler.amazonaws.com"
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ]
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Messaging/SchedulerDelivery/Resource"
+   }
+  },
+  "MessagingSchedulerDeliveryDefaultPolicy19378F51": {
+   "Type": "AWS::IAM::Policy",
+   "Properties": {
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sqs:SendMessage",
+       "Effect": "Allow",
+       "Resource": [
+        {
+         "Fn::GetAtt": [
+          "MessagingWakeupCC177F72",
+          "Arn"
+         ]
+        },
+        {
+         "Fn::GetAtt": [
+          "MessagingWakeupDead77D07220",
+          "Arn"
+         ]
+        }
+       ]
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "PolicyName": "MessagingSchedulerDeliveryDefaultPolicy19378F51",
+    "Roles": [
+     {
+      "Ref": "MessagingSchedulerDeliveryAF894789"
+     }
+    ]
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Messaging/SchedulerDelivery/DefaultPolicy/Resource"
+   }
+  },
+  "MessagingScheduleReconciliationE5298F96": {
+   "Type": "AWS::IAM::ManagedPolicy",
+   "Properties": {
+    "Description": "",
+    "Path": "/",
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": [
+        "scheduler:CreateSchedule",
+        "scheduler:UpdateSchedule",
+        "scheduler:DeleteSchedule",
+        "scheduler:GetSchedule"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          "arn:",
+          {
+           "Ref": "AWS::Partition"
+          },
+          ":scheduler:us-east-1:111122223333:schedule/",
+          {
+           "Ref": "MessagingSchedulesD8BF246F"
+          },
+          "/ac-131d4243793b9986-*"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": "scheduler:ListSchedules",
+       "Effect": "Allow",
+       "Resource": "*"
+      },
+      {
+       "Action": "iam:PassRole",
+       "Condition": {
+        "StringEquals": {
+         "iam:PassedToService": "scheduler.amazonaws.com"
+        }
+       },
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::GetAtt": [
+         "MessagingSchedulerDeliveryAF894789",
+         "Arn"
+        ]
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Messaging/ScheduleReconciliation/Resource"
+   }
+  },
+  "ArtifactsBucket88671897": {
+   "Type": "AWS::S3::Bucket",
+   "Properties": {
+    "BucketEncryption": {
+     "ServerSideEncryptionConfiguration": [
+      {
+       "ServerSideEncryptionByDefault": {
+        "SSEAlgorithm": "AES256"
+       }
+      }
+     ]
+    },
+    "BucketName": "ac-internal-review-example-111122223333-artifacts",
+    "LifecycleConfiguration": {
+     "Rules": [
+      {
+       "AbortIncompleteMultipartUpload": {
+        "DaysAfterInitiation": 7
+       },
+       "Status": "Enabled"
+      }
+     ]
+    },
+    "OwnershipControls": {
+     "Rules": [
+      {
+       "ObjectOwnership": "BucketOwnerEnforced"
+      }
+     ]
+    },
+    "PublicAccessBlockConfiguration": {
+     "BlockPublicAcls": true,
+     "BlockPublicPolicy": true,
+     "IgnorePublicAcls": true,
+     "RestrictPublicBuckets": true
+    },
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ],
+    "VersioningConfiguration": {
+     "Status": "Enabled"
+    }
+   },
+   "UpdateReplacePolicy": "Retain",
+   "DeletionPolicy": "Retain",
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Artifacts/Bucket/Resource"
+   }
+  },
+  "ArtifactsBucketPolicyBC103148": {
+   "Type": "AWS::S3::BucketPolicy",
+   "Properties": {
+    "Bucket": {
+     "Ref": "ArtifactsBucket88671897"
+    },
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": "s3:*",
+       "Condition": {
+        "Bool": {
+         "aws:SecureTransport": "false"
+        }
+       },
+       "Effect": "Deny",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": [
+        {
+         "Fn::GetAtt": [
+          "ArtifactsBucket88671897",
+          "Arn"
+         ]
+        },
+        {
+         "Fn::Join": [
+          "",
+          [
+           {
+            "Fn::GetAtt": [
+             "ArtifactsBucket88671897",
+             "Arn"
+            ]
+           },
+           "/*"
+          ]
+         ]
+        }
+       ]
+      }
+     ],
+     "Version": "2012-10-17"
+    }
+   },
+   "UpdateReplacePolicy": "Retain",
+   "DeletionPolicy": "Retain",
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Artifacts/Bucket/Policy/Resource"
+   }
+  },
+  "ArtifactsPublish627187CC": {
+   "Type": "AWS::IAM::ManagedPolicy",
+   "Properties": {
+    "Description": "",
+    "Path": "/",
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": [
+        "s3:GetBucketPublicAccessBlock",
+        "s3:GetBucketVersioning"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ArtifactsBucket88671897",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": "s3:GetObject",
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          {
+           "Fn::GetAtt": [
+            "ArtifactsBucket88671897",
+            "Arn"
+           ]
+          },
+          "/review-example/artifacts/0123012301230123012301230123012301230123012301230123012301230123/*"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": "s3:PutObject",
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          {
+           "Fn::GetAtt": [
+            "ArtifactsBucket88671897",
+            "Arn"
+           ]
+          },
+          "/review-example/artifacts/0123012301230123012301230123012301230123012301230123012301230123/*"
+         ]
+        ]
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Artifacts/Publish/Resource"
+   }
+  },
+  "ArtifactsRead3AC2DC9A": {
+   "Type": "AWS::IAM::ManagedPolicy",
+   "Properties": {
+    "Description": "",
+    "Path": "/",
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": [
+        "s3:GetBucketPublicAccessBlock",
+        "s3:GetBucketVersioning"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ArtifactsBucket88671897",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": "s3:GetObject",
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          {
+           "Fn::GetAtt": [
+            "ArtifactsBucket88671897",
+            "Arn"
+           ]
+          },
+          "/review-example/artifacts/0123012301230123012301230123012301230123012301230123012301230123/*"
+         ]
+        ]
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Artifacts/Read/Resource"
+   }
+  },
+  "ArtifactsCleanup03311962": {
+   "Type": "AWS::IAM::ManagedPolicy",
+   "Properties": {
+    "Description": "",
+    "Path": "/",
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": [
+        "s3:GetBucketPublicAccessBlock",
+        "s3:GetBucketVersioning"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ArtifactsBucket88671897",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": "s3:GetObject",
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          {
+           "Fn::GetAtt": [
+            "ArtifactsBucket88671897",
+            "Arn"
+           ]
+          },
+          "/review-example/artifacts/0123012301230123012301230123012301230123012301230123012301230123/*"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": "s3:DeleteObjectVersion",
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          {
+           "Fn::GetAtt": [
+            "ArtifactsBucket88671897",
+            "Arn"
+           ]
+          },
+          "/review-example/artifacts/0123012301230123012301230123012301230123012301230123012301230123/*"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": "s3:ListBucket",
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::GetAtt": [
+         "ArtifactsBucket88671897",
+         "Arn"
+        ]
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Artifacts/Cleanup/Resource"
+   }
+  },
+  "ClusterEB0386A7": {
+   "Type": "AWS::ECS::Cluster",
+   "Properties": {
+    "ClusterName": "ac-internal-review-example",
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ]
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Cluster/Resource"
+   }
+  },
+  "apiImageAndBootstrapD8555AE9": {
+   "Type": "AWS::IAM::Role",
+   "Properties": {
+    "AssumeRolePolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sts:AssumeRole",
+       "Condition": {
+        "StringEquals": {
+         "aws:SourceAccount": "111122223333"
+        },
+        "ArnLike": {
+         "aws:SourceArn": {
+          "Fn::Join": [
+           "",
+           [
+            "arn:",
+            {
+             "Ref": "AWS::Partition"
+            },
+            ":ecs:us-east-1:111122223333:*"
+           ]
+          ]
+         }
+        }
+       },
+       "Effect": "Allow",
+       "Principal": {
+        "Service": "ecs-tasks.amazonaws.com"
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ]
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/api/ImageAndBootstrap/Resource"
+   }
+  },
+  "apiImageAndBootstrapDefaultPolicy0A4B85C2": {
+   "Type": "AWS::IAM::Policy",
+   "Properties": {
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": [
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:GetDownloadUrlForLayer",
+        "ecr:BatchGetImage"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          "arn:",
+          {
+           "Ref": "AWS::Partition"
+          },
+          ":ecr:us-east-1:111122223333:repository/pilot/api"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": "ecr:GetAuthorizationToken",
+       "Effect": "Allow",
+       "Resource": "*"
+      },
+      {
+       "Action": [
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::GetAtt": [
+         "apiLogsE6811F36",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": [
+        "secretsmanager:GetSecretValue",
+        "secretsmanager:DescribeSecret"
+       ],
+       "Effect": "Allow",
+       "Resource": "arn:aws:secretsmanager:us-east-1:111122223333:secret:agentcontext-pilot/internal/review-example/bootstrap/api-mongo-aBcDeF"
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "PolicyName": "apiImageAndBootstrapDefaultPolicy0A4B85C2",
+    "Roles": [
+     {
+      "Ref": "apiImageAndBootstrapD8555AE9"
+     }
+    ]
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/api/ImageAndBootstrap/DefaultPolicy/Resource"
+   }
+  },
+  "apiTaskCE5817A5": {
+   "Type": "AWS::IAM::Role",
+   "Properties": {
+    "AssumeRolePolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sts:AssumeRole",
+       "Condition": {
+        "StringEquals": {
+         "aws:SourceAccount": "111122223333"
+        },
+        "ArnLike": {
+         "aws:SourceArn": {
+          "Fn::Join": [
+           "",
+           [
+            "arn:",
+            {
+             "Ref": "AWS::Partition"
+            },
+            ":ecs:us-east-1:111122223333:*"
+           ]
+          ]
+         }
+        }
+       },
+       "Effect": "Allow",
+       "Principal": {
+        "Service": "ecs-tasks.amazonaws.com"
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ]
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/api/Task/Resource"
+   }
+  },
+  "apiTaskDefaultPolicy219D504C": {
+   "Type": "AWS::IAM::Policy",
+   "Properties": {
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": [
+        "secretsmanager:GetSecretValue",
+        "secretsmanager:BatchGetSecretValue",
+        "kms:Decrypt"
+       ],
+       "Effect": "Deny",
+       "Resource": "*"
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "PolicyName": "apiTaskDefaultPolicy219D504C",
+    "Roles": [
+     {
+      "Ref": "apiTaskCE5817A5"
+     }
+    ]
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/api/Task/DefaultPolicy/Resource"
+   }
+  },
+  "apiLogsE6811F36": {
+   "Type": "AWS::Logs::LogGroup",
+   "Properties": {
+    "LogGroupName": "/agentcontext/pilot/ac-internal-review-example-api",
+    "RetentionInDays": 14,
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ]
+   },
+   "UpdateReplacePolicy": "Retain",
+   "DeletionPolicy": "Retain",
+   "Metadata": {
+    "aws:cdk:path": "Pilot/api/Logs/Resource"
+   }
+  },
+  "apiDefinition1B6AE4CA": {
+   "Type": "AWS::ECS::TaskDefinition",
+   "Properties": {
+    "ContainerDefinitions": [
+     {
+      "Command": [],
+      "EntryPoint": [
+       "node",
+       "--import",
+       "tsx/esm",
+       "apps/api/src/pilot-api.ts"
+      ],
+      "Environment": [
+       {
+        "Name": "AGENTCONTEXT_PILOT",
+        "Value": "true"
+       },
+       {
+        "Name": "TSX_DISABLE_CACHE",
+        "Value": "1"
+       },
+       {
+        "Name": "MONGODB_ENVIRONMENT",
+        "Value": "production"
+       },
+       {
+        "Name": "MONGODB_DATABASE",
+        "Value": "agentcontext_pilot"
+       },
+       {
+        "Name": "MONGODB_CONNECT_MS",
+        "Value": "5000"
+       },
+       {
+        "Name": "MONGODB_SELECT_MS",
+        "Value": "5000"
+       },
+       {
+        "Name": "MONGODB_OPERATION_MS",
+        "Value": "10000"
+       },
+       {
+        "Name": "AWS_REGION",
+        "Value": "us-east-1"
+       },
+       {
+        "Name": "AGENTCONTEXT_ORGANISATION_ID",
+        "Value": "org-review"
+       },
+       {
+        "Name": "AGENTCONTEXT_API_ORIGIN",
+        "Value": "https://pilot.example.invalid"
+       }
+      ],
+      "Essential": true,
+      "HealthCheck": {
+       "Command": [
+        "CMD",
+        "node",
+        "-e",
+        "fetch('http://127.0.0.1:8080/readyz',{signal:AbortSignal.timeout(3500)}).then(r=>{process.exitCode=r.ok?0:1},()=>{process.exitCode=1})"
+       ],
+       "Interval": 30,
+       "Retries": 3,
+       "StartPeriod": 60,
+       "Timeout": 5
+      },
+      "Image": {
+       "Fn::Join": [
+        "",
+        [
+         "111122223333.dkr.ecr.us-east-1.",
+         {
+          "Ref": "AWS::URLSuffix"
+         },
+         "/pilot/api@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+        ]
+       ]
+      },
+      "LogConfiguration": {
+       "LogDriver": "awslogs",
+       "Options": {
+        "awslogs-group": {
+         "Ref": "apiLogsE6811F36"
+        },
+        "awslogs-stream-prefix": "api",
+        "awslogs-region": "us-east-1"
+       }
+      },
+      "Name": "api",
+      "PortMappings": [
+       {
+        "ContainerPort": 8080,
+        "Protocol": "tcp"
+       }
+      ],
+      "ReadonlyRootFilesystem": true,
+      "Secrets": [
+       {
+        "Name": "MONGODB_URI",
+        "ValueFrom": "arn:aws:secretsmanager:us-east-1:111122223333:secret:agentcontext-pilot/internal/review-example/bootstrap/api-mongo-aBcDeF:::11111111111111111111111111111111"
+       }
+      ],
+      "StopTimeout": 60,
+      "User": "1000:1000"
+     }
+    ],
+    "Cpu": "256",
+    "ExecutionRoleArn": {
+     "Fn::GetAtt": [
+      "apiImageAndBootstrapD8555AE9",
+      "Arn"
+     ]
+    },
+    "Family": "ac-internal-review-example-api",
+    "Memory": "1024",
+    "NetworkMode": "awsvpc",
+    "RequiresCompatibilities": [
+     "FARGATE"
+    ],
+    "RuntimePlatform": {
+     "CpuArchitecture": "X86_64",
+     "OperatingSystemFamily": "LINUX"
+    },
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ],
+    "TaskRoleArn": {
+     "Fn::GetAtt": [
+      "apiTaskCE5817A5",
+      "Arn"
+     ]
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/api/Definition/Resource"
+   }
+  },
+  "apiServiceD085F0F3": {
+   "Type": "AWS::ECS::Service",
+   "Properties": {
+    "Cluster": {
+     "Ref": "ClusterEB0386A7"
+    },
+    "DeploymentConfiguration": {
+     "Alarms": {
+      "AlarmNames": [],
+      "Enable": false,
+      "Rollback": false
+     },
+     "DeploymentCircuitBreaker": {
+      "Enable": true,
+      "Rollback": true
+     },
+     "MaximumPercent": 100,
+     "MinimumHealthyPercent": 0
+    },
+    "DeploymentController": {
+     "Type": "ECS"
+    },
+    "DesiredCount": 1,
+    "EnableECSManagedTags": true,
+    "EnableExecuteCommand": false,
+    "HealthCheckGracePeriodSeconds": 60,
+    "LaunchType": "FARGATE",
+    "LoadBalancers": [
+     {
+      "ContainerName": "api",
+      "ContainerPort": 8080,
+      "TargetGroupArn": {
+       "Ref": "IngressHttpsApiGroupE092DF71"
+      }
+     }
+    ],
+    "NetworkConfiguration": {
+     "AwsvpcConfiguration": {
+      "AssignPublicIp": "DISABLED",
+      "SecurityGroups": [
+       {
+        "Fn::GetAtt": [
+         "NetworkApi12AD6A44",
+         "GroupId"
+        ]
+       }
+      ],
+      "Subnets": [
+       {
+        "Ref": "NetworkVpcpilotSubnet1SubnetC52769EC"
+       }
+      ]
+     }
+    },
+    "PlatformVersion": "1.4.0",
+    "PropagateTags": "SERVICE",
+    "ServiceName": "ac-internal-review-example-api",
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ],
+    "TaskDefinition": {
+     "Ref": "apiDefinition1B6AE4CA"
+    }
+   },
+   "DependsOn": [
+    "apiTaskDefaultPolicy219D504C",
+    "apiTaskCE5817A5",
+    "IngressHttpsApiGroupE092DF71",
+    "IngressHttpsF5176DC2",
+    "NetworkVpcBootstrap4EAF3683",
+    "NetworkVpcEcrApi2346E672",
+    "NetworkVpcEcrDocker3B9231AE",
+    "NetworkVpcLogs87827AD6",
+    "NetworkVpcS334FC449B",
+    "NetworkVpcSqs5F6BD5C0"
+   ],
+   "Metadata": {
+    "aws:cdk:path": "Pilot/api/Service/Service"
+   }
+  },
+  "publisherImageAndBootstrap13188049": {
+   "Type": "AWS::IAM::Role",
+   "Properties": {
+    "AssumeRolePolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sts:AssumeRole",
+       "Condition": {
+        "StringEquals": {
+         "aws:SourceAccount": "111122223333"
+        },
+        "ArnLike": {
+         "aws:SourceArn": {
+          "Fn::Join": [
+           "",
+           [
+            "arn:",
+            {
+             "Ref": "AWS::Partition"
+            },
+            ":ecs:us-east-1:111122223333:*"
+           ]
+          ]
+         }
+        }
+       },
+       "Effect": "Allow",
+       "Principal": {
+        "Service": "ecs-tasks.amazonaws.com"
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ]
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/publisher/ImageAndBootstrap/Resource"
+   }
+  },
+  "publisherImageAndBootstrapDefaultPolicyFA15107B": {
+   "Type": "AWS::IAM::Policy",
+   "Properties": {
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": [
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:GetDownloadUrlForLayer",
+        "ecr:BatchGetImage"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          "arn:",
+          {
+           "Ref": "AWS::Partition"
+          },
+          ":ecr:us-east-1:111122223333:repository/pilot/publisher"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": "ecr:GetAuthorizationToken",
+       "Effect": "Allow",
+       "Resource": "*"
+      },
+      {
+       "Action": [
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::GetAtt": [
+         "publisherLogs1CBDB2DE",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": [
+        "secretsmanager:GetSecretValue",
+        "secretsmanager:DescribeSecret"
+       ],
+       "Effect": "Allow",
+       "Resource": "arn:aws:secretsmanager:us-east-1:111122223333:secret:agentcontext-pilot/internal/review-example/bootstrap/publisher-mongo-aBcDeF"
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "PolicyName": "publisherImageAndBootstrapDefaultPolicyFA15107B",
+    "Roles": [
+     {
+      "Ref": "publisherImageAndBootstrap13188049"
+     }
+    ]
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/publisher/ImageAndBootstrap/DefaultPolicy/Resource"
+   }
+  },
+  "publisherTask2B58E28F": {
+   "Type": "AWS::IAM::Role",
+   "Properties": {
+    "AssumeRolePolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sts:AssumeRole",
+       "Condition": {
+        "StringEquals": {
+         "aws:SourceAccount": "111122223333"
+        },
+        "ArnLike": {
+         "aws:SourceArn": {
+          "Fn::Join": [
+           "",
+           [
+            "arn:",
+            {
+             "Ref": "AWS::Partition"
+            },
+            ":ecs:us-east-1:111122223333:*"
+           ]
+          ]
+         }
+        }
+       },
+       "Effect": "Allow",
+       "Principal": {
+        "Service": "ecs-tasks.amazonaws.com"
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "ManagedPolicyArns": [
+     {
+      "Ref": "PublisherPolicy"
+     }
+    ],
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ]
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/publisher/Task/Resource"
+   }
+  },
+  "publisherTaskDefaultPolicy66851F54": {
+   "Type": "AWS::IAM::Policy",
+   "Properties": {
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": [
+        "secretsmanager:GetSecretValue",
+        "secretsmanager:BatchGetSecretValue",
+        "kms:Decrypt"
+       ],
+       "Effect": "Deny",
+       "Resource": "*"
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "PolicyName": "publisherTaskDefaultPolicy66851F54",
+    "Roles": [
+     {
+      "Ref": "publisherTask2B58E28F"
+     }
+    ]
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/publisher/Task/DefaultPolicy/Resource"
+   }
+  },
+  "publisherLogs1CBDB2DE": {
+   "Type": "AWS::Logs::LogGroup",
+   "Properties": {
+    "LogGroupName": "/agentcontext/pilot/ac-internal-review-example-publisher",
+    "RetentionInDays": 14,
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ]
+   },
+   "UpdateReplacePolicy": "Retain",
+   "DeletionPolicy": "Retain",
+   "Metadata": {
+    "aws:cdk:path": "Pilot/publisher/Logs/Resource"
+   }
+  },
+  "publisherDefinitionCBCBC6B8": {
+   "Type": "AWS::ECS::TaskDefinition",
+   "Properties": {
+    "ContainerDefinitions": [
+     {
+      "Command": [
+       "publisher"
+      ],
+      "EntryPoint": [
+       "node",
+       "--import",
+       "tsx/esm",
+       "apps/api/src/queue-process.ts"
+      ],
+      "Environment": [
+       {
+        "Name": "AGENTCONTEXT_PILOT",
+        "Value": "true"
+       },
+       {
+        "Name": "TSX_DISABLE_CACHE",
+        "Value": "1"
+       },
+       {
+        "Name": "MONGODB_ENVIRONMENT",
+        "Value": "production"
+       },
+       {
+        "Name": "MONGODB_DATABASE",
+        "Value": "agentcontext_pilot"
+       },
+       {
+        "Name": "MONGODB_CONNECT_MS",
+        "Value": "5000"
+       },
+       {
+        "Name": "MONGODB_SELECT_MS",
+        "Value": "5000"
+       },
+       {
+        "Name": "MONGODB_OPERATION_MS",
+        "Value": "10000"
+       },
+       {
+        "Name": "AWS_REGION",
+        "Value": "us-east-1"
+       },
+       {
+        "Name": "EXECUTION_QUEUE_URL",
+        "Value": {
+         "Ref": "ExecutionQueue"
+        }
+       },
+       {
+        "Name": "EXECUTION_DLQ_URL",
+        "Value": {
+         "Ref": "ExecutionDLQ"
+        }
+       },
+       {
+        "Name": "WORKER_CONCURRENCY",
+        "Value": "1"
+       },
+       {
+        "Name": "WORKER_SHUTDOWN_MS",
+        "Value": "45000"
+       }
+      ],
+      "Essential": true,
+      "HealthCheck": {
+       "Command": [
+        "CMD",
+        "node",
+        "-e",
+        "fetch('http://127.0.0.1:8080/readyz',{signal:AbortSignal.timeout(3500)}).then(r=>{process.exitCode=r.ok?0:1},()=>{process.exitCode=1})"
+       ],
+       "Interval": 30,
+       "Retries": 3,
+       "StartPeriod": 60,
+       "Timeout": 5
+      },
+      "Image": {
+       "Fn::Join": [
+        "",
+        [
+         "111122223333.dkr.ecr.us-east-1.",
+         {
+          "Ref": "AWS::URLSuffix"
+         },
+         "/pilot/publisher@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+        ]
+       ]
+      },
+      "LogConfiguration": {
+       "LogDriver": "awslogs",
+       "Options": {
+        "awslogs-group": {
+         "Ref": "publisherLogs1CBDB2DE"
+        },
+        "awslogs-stream-prefix": "publisher",
+        "awslogs-region": "us-east-1"
+       }
+      },
+      "Name": "publisher",
+      "ReadonlyRootFilesystem": true,
+      "Secrets": [
+       {
+        "Name": "MONGODB_URI",
+        "ValueFrom": "arn:aws:secretsmanager:us-east-1:111122223333:secret:agentcontext-pilot/internal/review-example/bootstrap/publisher-mongo-aBcDeF:::22222222222222222222222222222222"
+       }
+      ],
+      "StopTimeout": 60,
+      "User": "1000:1000"
+     }
+    ],
+    "Cpu": "256",
+    "ExecutionRoleArn": {
+     "Fn::GetAtt": [
+      "publisherImageAndBootstrap13188049",
+      "Arn"
+     ]
+    },
+    "Family": "ac-internal-review-example-publisher",
+    "Memory": "512",
+    "NetworkMode": "awsvpc",
+    "RequiresCompatibilities": [
+     "FARGATE"
+    ],
+    "RuntimePlatform": {
+     "CpuArchitecture": "X86_64",
+     "OperatingSystemFamily": "LINUX"
+    },
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ],
+    "TaskRoleArn": {
+     "Fn::GetAtt": [
+      "publisherTask2B58E28F",
+      "Arn"
+     ]
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/publisher/Definition/Resource"
+   }
+  },
+  "publisherServiceD4FE9929": {
+   "Type": "AWS::ECS::Service",
+   "Properties": {
+    "Cluster": {
+     "Ref": "ClusterEB0386A7"
+    },
+    "DeploymentConfiguration": {
+     "Alarms": {
+      "AlarmNames": [],
+      "Enable": false,
+      "Rollback": false
+     },
+     "DeploymentCircuitBreaker": {
+      "Enable": true,
+      "Rollback": true
+     },
+     "MaximumPercent": 100,
+     "MinimumHealthyPercent": 0
+    },
+    "DeploymentController": {
+     "Type": "ECS"
+    },
+    "DesiredCount": 0,
+    "EnableECSManagedTags": true,
+    "EnableExecuteCommand": false,
+    "LaunchType": "FARGATE",
+    "NetworkConfiguration": {
+     "AwsvpcConfiguration": {
+      "AssignPublicIp": "DISABLED",
+      "SecurityGroups": [
+       {
+        "Fn::GetAtt": [
+         "NetworkPublisher00772690",
+         "GroupId"
+        ]
+       }
+      ],
+      "Subnets": [
+       {
+        "Ref": "NetworkVpcpilotSubnet1SubnetC52769EC"
+       }
+      ]
+     }
+    },
+    "PlatformVersion": "1.4.0",
+    "PropagateTags": "SERVICE",
+    "ServiceName": "ac-internal-review-example-publisher",
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ],
+    "TaskDefinition": {
+     "Ref": "publisherDefinitionCBCBC6B8"
+    }
+   },
+   "DependsOn": [
+    "NetworkVpcBootstrap4EAF3683",
+    "NetworkVpcEcrApi2346E672",
+    "NetworkVpcEcrDocker3B9231AE",
+    "NetworkVpcLogs87827AD6",
+    "NetworkVpcS334FC449B",
+    "NetworkVpcSqs5F6BD5C0",
+    "publisherTaskDefaultPolicy66851F54",
+    "publisherTask2B58E28F"
+   ],
+   "Metadata": {
+    "aws:cdk:path": "Pilot/publisher/Service/Service"
+   }
+  },
+  "executionImageAndBootstrapEB239D9B": {
+   "Type": "AWS::IAM::Role",
+   "Properties": {
+    "AssumeRolePolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sts:AssumeRole",
+       "Condition": {
+        "StringEquals": {
+         "aws:SourceAccount": "111122223333"
+        },
+        "ArnLike": {
+         "aws:SourceArn": {
+          "Fn::Join": [
+           "",
+           [
+            "arn:",
+            {
+             "Ref": "AWS::Partition"
+            },
+            ":ecs:us-east-1:111122223333:*"
+           ]
+          ]
+         }
+        }
+       },
+       "Effect": "Allow",
+       "Principal": {
+        "Service": "ecs-tasks.amazonaws.com"
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ]
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/execution/ImageAndBootstrap/Resource"
+   }
+  },
+  "executionImageAndBootstrapDefaultPolicyE8C9FB4B": {
+   "Type": "AWS::IAM::Policy",
+   "Properties": {
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": [
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:GetDownloadUrlForLayer",
+        "ecr:BatchGetImage"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          "arn:",
+          {
+           "Ref": "AWS::Partition"
+          },
+          ":ecr:us-east-1:111122223333:repository/pilot/execution"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": "ecr:GetAuthorizationToken",
+       "Effect": "Allow",
+       "Resource": "*"
+      },
+      {
+       "Action": [
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::GetAtt": [
+         "executionLogsD2137251",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": [
+        "secretsmanager:GetSecretValue",
+        "secretsmanager:DescribeSecret"
+       ],
+       "Effect": "Allow",
+       "Resource": "arn:aws:secretsmanager:us-east-1:111122223333:secret:agentcontext-pilot/internal/review-example/bootstrap/execution-mongo-aBcDeF"
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "PolicyName": "executionImageAndBootstrapDefaultPolicyE8C9FB4B",
+    "Roles": [
+     {
+      "Ref": "executionImageAndBootstrapEB239D9B"
+     }
+    ]
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/execution/ImageAndBootstrap/DefaultPolicy/Resource"
+   }
+  },
+  "executionTask0F0220F7": {
+   "Type": "AWS::IAM::Role",
+   "Properties": {
+    "AssumeRolePolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sts:AssumeRole",
+       "Condition": {
+        "StringEquals": {
+         "aws:SourceAccount": "111122223333"
+        },
+        "ArnLike": {
+         "aws:SourceArn": {
+          "Fn::Join": [
+           "",
+           [
+            "arn:",
+            {
+             "Ref": "AWS::Partition"
+            },
+            ":ecs:us-east-1:111122223333:*"
+           ]
+          ]
+         }
+        }
+       },
+       "Effect": "Allow",
+       "Principal": {
+        "Service": "ecs-tasks.amazonaws.com"
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "ManagedPolicyArns": [
+     {
+      "Ref": "WorkerPolicy"
+     },
+     {
+      "Ref": "ArtifactsPublish627187CC"
+     }
+    ],
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ]
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/execution/Task/Resource"
+   }
+  },
+  "executionTaskDefaultPolicyAEE97960": {
+   "Type": "AWS::IAM::Policy",
+   "Properties": {
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": [
+        "secretsmanager:GetSecretValue",
+        "secretsmanager:BatchGetSecretValue",
+        "kms:Decrypt"
+       ],
+       "Effect": "Deny",
+       "Resource": "*"
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "PolicyName": "executionTaskDefaultPolicyAEE97960",
+    "Roles": [
+     {
+      "Ref": "executionTask0F0220F7"
+     }
+    ]
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/execution/Task/DefaultPolicy/Resource"
+   }
+  },
+  "executionLogsD2137251": {
+   "Type": "AWS::Logs::LogGroup",
+   "Properties": {
+    "LogGroupName": "/agentcontext/pilot/ac-internal-review-example-execution",
+    "RetentionInDays": 14,
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ]
+   },
+   "UpdateReplacePolicy": "Retain",
+   "DeletionPolicy": "Retain",
+   "Metadata": {
+    "aws:cdk:path": "Pilot/execution/Logs/Resource"
+   }
+  },
+  "executionDefinitionCBB7F941": {
+   "Type": "AWS::ECS::TaskDefinition",
+   "Properties": {
+    "ContainerDefinitions": [
+     {
+      "Command": [
+       "worker"
+      ],
+      "EntryPoint": [
+       "node",
+       "--import",
+       "tsx/esm",
+       "apps/api/src/queue-process.ts"
+      ],
+      "Environment": [
+       {
+        "Name": "AGENTCONTEXT_PILOT",
+        "Value": "true"
+       },
+       {
+        "Name": "TSX_DISABLE_CACHE",
+        "Value": "1"
+       },
+       {
+        "Name": "MONGODB_ENVIRONMENT",
+        "Value": "production"
+       },
+       {
+        "Name": "MONGODB_DATABASE",
+        "Value": "agentcontext_pilot"
+       },
+       {
+        "Name": "MONGODB_CONNECT_MS",
+        "Value": "5000"
+       },
+       {
+        "Name": "MONGODB_SELECT_MS",
+        "Value": "5000"
+       },
+       {
+        "Name": "MONGODB_OPERATION_MS",
+        "Value": "10000"
+       },
+       {
+        "Name": "AWS_REGION",
+        "Value": "us-east-1"
+       },
+       {
+        "Name": "EXECUTION_QUEUE_URL",
+        "Value": {
+         "Ref": "ExecutionQueue"
+        }
+       },
+       {
+        "Name": "EXECUTION_DLQ_URL",
+        "Value": {
+         "Ref": "ExecutionDLQ"
+        }
+       },
+       {
+        "Name": "WORKER_CONCURRENCY",
+        "Value": "1"
+       },
+       {
+        "Name": "WORKER_SHUTDOWN_MS",
+        "Value": "45000"
+       },
+       {
+        "Name": "M611B_BUCKET",
+        "Value": {
+         "Ref": "ArtifactsBucket88671897"
+        }
+       },
+       {
+        "Name": "M611B_DEPLOYMENT",
+        "Value": "review-example"
+       },
+       {
+        "Name": "M611B_ACCOUNT_ID",
+        "Value": "111122223333"
+       },
+       {
+        "Name": "WORKER_COMPOSITION",
+        "Value": "apps/api/src/pilot-execution.ts"
+       }
+      ],
+      "Essential": true,
+      "HealthCheck": {
+       "Command": [
+        "CMD",
+        "node",
+        "-e",
+        "fetch('http://127.0.0.1:8080/readyz',{signal:AbortSignal.timeout(3500)}).then(r=>{process.exitCode=r.ok?0:1},()=>{process.exitCode=1})"
+       ],
+       "Interval": 30,
+       "Retries": 3,
+       "StartPeriod": 60,
+       "Timeout": 5
+      },
+      "Image": {
+       "Fn::Join": [
+        "",
+        [
+         "111122223333.dkr.ecr.us-east-1.",
+         {
+          "Ref": "AWS::URLSuffix"
+         },
+         "/pilot/execution@sha256:3333333333333333333333333333333333333333333333333333333333333333"
+        ]
+       ]
+      },
+      "LogConfiguration": {
+       "LogDriver": "awslogs",
+       "Options": {
+        "awslogs-group": {
+         "Ref": "executionLogsD2137251"
+        },
+        "awslogs-stream-prefix": "execution",
+        "awslogs-region": "us-east-1"
+       }
+      },
+      "Name": "execution",
+      "ReadonlyRootFilesystem": true,
+      "Secrets": [
+       {
+        "Name": "MONGODB_URI",
+        "ValueFrom": "arn:aws:secretsmanager:us-east-1:111122223333:secret:agentcontext-pilot/internal/review-example/bootstrap/execution-mongo-aBcDeF:::33333333333333333333333333333333"
+       }
+      ],
+      "StopTimeout": 60,
+      "User": "1000:1000"
+     }
+    ],
+    "Cpu": "256",
+    "ExecutionRoleArn": {
+     "Fn::GetAtt": [
+      "executionImageAndBootstrapEB239D9B",
+      "Arn"
+     ]
+    },
+    "Family": "ac-internal-review-example-execution",
+    "Memory": "512",
+    "NetworkMode": "awsvpc",
+    "RequiresCompatibilities": [
+     "FARGATE"
+    ],
+    "RuntimePlatform": {
+     "CpuArchitecture": "X86_64",
+     "OperatingSystemFamily": "LINUX"
+    },
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ],
+    "TaskRoleArn": {
+     "Fn::GetAtt": [
+      "executionTask0F0220F7",
+      "Arn"
+     ]
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/execution/Definition/Resource"
+   }
+  },
+  "executionService002FB3F7": {
+   "Type": "AWS::ECS::Service",
+   "Properties": {
+    "Cluster": {
+     "Ref": "ClusterEB0386A7"
+    },
+    "DeploymentConfiguration": {
+     "Alarms": {
+      "AlarmNames": [],
+      "Enable": false,
+      "Rollback": false
+     },
+     "DeploymentCircuitBreaker": {
+      "Enable": true,
+      "Rollback": true
+     },
+     "MaximumPercent": 100,
+     "MinimumHealthyPercent": 0
+    },
+    "DeploymentController": {
+     "Type": "ECS"
+    },
+    "DesiredCount": 0,
+    "EnableECSManagedTags": true,
+    "EnableExecuteCommand": false,
+    "LaunchType": "FARGATE",
+    "NetworkConfiguration": {
+     "AwsvpcConfiguration": {
+      "AssignPublicIp": "DISABLED",
+      "SecurityGroups": [
+       {
+        "Fn::GetAtt": [
+         "NetworkExecution8198257F",
+         "GroupId"
+        ]
+       }
+      ],
+      "Subnets": [
+       {
+        "Ref": "NetworkVpcpilotSubnet1SubnetC52769EC"
+       }
+      ]
+     }
+    },
+    "PlatformVersion": "1.4.0",
+    "PropagateTags": "SERVICE",
+    "ServiceName": "ac-internal-review-example-execution",
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ],
+    "TaskDefinition": {
+     "Ref": "executionDefinitionCBB7F941"
+    }
+   },
+   "DependsOn": [
+    "executionTaskDefaultPolicyAEE97960",
+    "executionTask0F0220F7",
+    "NetworkVpcBootstrap4EAF3683",
+    "NetworkVpcEcrApi2346E672",
+    "NetworkVpcEcrDocker3B9231AE",
+    "NetworkVpcLogs87827AD6",
+    "NetworkVpcS334FC449B",
+    "NetworkVpcSqs5F6BD5C0"
+   ],
+   "Metadata": {
+    "aws:cdk:path": "Pilot/execution/Service/Service"
+   }
+  },
+  "credentialImageAndBootstrapD3580C1E": {
+   "Type": "AWS::IAM::Role",
+   "Properties": {
+    "AssumeRolePolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sts:AssumeRole",
+       "Condition": {
+        "StringEquals": {
+         "aws:SourceAccount": "111122223333"
+        },
+        "ArnLike": {
+         "aws:SourceArn": {
+          "Fn::Join": [
+           "",
+           [
+            "arn:",
+            {
+             "Ref": "AWS::Partition"
+            },
+            ":ecs:us-east-1:111122223333:*"
+           ]
+          ]
+         }
+        }
+       },
+       "Effect": "Allow",
+       "Principal": {
+        "Service": "ecs-tasks.amazonaws.com"
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ]
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/credential/ImageAndBootstrap/Resource"
+   }
+  },
+  "credentialImageAndBootstrapDefaultPolicyD165388D": {
+   "Type": "AWS::IAM::Policy",
+   "Properties": {
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": [
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:GetDownloadUrlForLayer",
+        "ecr:BatchGetImage"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          "arn:",
+          {
+           "Ref": "AWS::Partition"
+          },
+          ":ecr:us-east-1:111122223333:repository/pilot/credential"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": "ecr:GetAuthorizationToken",
+       "Effect": "Allow",
+       "Resource": "*"
+      },
+      {
+       "Action": [
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+       ],
+       "Effect": "Allow",
+       "Resource": {
+        "Fn::GetAtt": [
+         "credentialLogs06682853",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": [
+        "secretsmanager:GetSecretValue",
+        "secretsmanager:DescribeSecret"
+       ],
+       "Effect": "Allow",
+       "Resource": "arn:aws:secretsmanager:us-east-1:111122223333:secret:agentcontext-pilot/internal/review-example/bootstrap/credential-mongo-aBcDeF"
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "PolicyName": "credentialImageAndBootstrapDefaultPolicyD165388D",
+    "Roles": [
+     {
+      "Ref": "credentialImageAndBootstrapD3580C1E"
+     }
+    ]
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/credential/ImageAndBootstrap/DefaultPolicy/Resource"
+   }
+  },
+  "credentialTaskA970DC14": {
+   "Type": "AWS::IAM::Role",
+   "Properties": {
+    "AssumeRolePolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sts:AssumeRole",
+       "Condition": {
+        "StringEquals": {
+         "aws:SourceAccount": "111122223333"
+        },
+        "ArnLike": {
+         "aws:SourceArn": {
+          "Fn::Join": [
+           "",
+           [
+            "arn:",
+            {
+             "Ref": "AWS::Partition"
+            },
+            ":ecs:us-east-1:111122223333:*"
+           ]
+          ]
+         }
+        }
+       },
+       "Effect": "Allow",
+       "Principal": {
+        "Service": "ecs-tasks.amazonaws.com"
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ]
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/credential/Task/Resource"
+   }
+  },
+  "credentialTaskDefaultPolicy00153B5C": {
+   "Type": "AWS::IAM::Policy",
+   "Properties": {
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": "secretsmanager:GetSecretValue",
+       "Effect": "Allow",
+       "Resource": "arn:aws:secretsmanager:us-east-1:111122223333:secret:agentcontext-pilot/internal/review-example/bootstrap/vault-kek-v1-aBcDeF"
+      },
+      {
+       "Action": "secretsmanager:GetSecretValue",
+       "Effect": "Allow",
+       "Resource": "arn:aws:secretsmanager:us-east-1:111122223333:secret:agentcontext-pilot/internal/review-example/bootstrap/vault-receipt-aBcDeF"
+      }
+     ],
+     "Version": "2012-10-17"
+    },
+    "PolicyName": "credentialTaskDefaultPolicy00153B5C",
+    "Roles": [
+     {
+      "Ref": "credentialTaskA970DC14"
+     }
+    ]
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/credential/Task/DefaultPolicy/Resource"
+   }
+  },
+  "credentialLogs06682853": {
+   "Type": "AWS::Logs::LogGroup",
+   "Properties": {
+    "LogGroupName": "/agentcontext/pilot/ac-internal-review-example-credential",
+    "RetentionInDays": 14,
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ]
+   },
+   "UpdateReplacePolicy": "Retain",
+   "DeletionPolicy": "Retain",
+   "Metadata": {
+    "aws:cdk:path": "Pilot/credential/Logs/Resource"
+   }
+  },
+  "credentialDefinitionD1F0EB9E": {
+   "Type": "AWS::ECS::TaskDefinition",
+   "Properties": {
+    "ContainerDefinitions": [
+     {
+      "Command": [],
+      "EntryPoint": [
+       "node",
+       "--import",
+       "tsx/esm",
+       "apps/credential-worker/src/pilot-readiness.ts"
+      ],
+      "Environment": [
+       {
+        "Name": "AGENTCONTEXT_PILOT",
+        "Value": "true"
+       },
+       {
+        "Name": "TSX_DISABLE_CACHE",
+        "Value": "1"
+       },
+       {
+        "Name": "MONGODB_ENVIRONMENT",
+        "Value": "production"
+       },
+       {
+        "Name": "MONGODB_DATABASE",
+        "Value": "agentcontext_pilot"
+       },
+       {
+        "Name": "MONGODB_CONNECT_MS",
+        "Value": "5000"
+       },
+       {
+        "Name": "MONGODB_SELECT_MS",
+        "Value": "5000"
+       },
+       {
+        "Name": "MONGODB_OPERATION_MS",
+        "Value": "10000"
+       },
+       {
+        "Name": "AWS_REGION",
+        "Value": "us-east-1"
+       },
+       {
+        "Name": "SECRET_MANAGEMENT_PROVIDER",
+        "Value": "mongodb"
+       },
+       {
+        "Name": "CREDENTIAL_PROVIDER_MODE",
+        "Value": "live"
+       },
+       {
+        "Name": "SECRET_DEPLOYMENT_ID",
+        "Value": "review-example"
+       },
+       {
+        "Name": "PILOT_VAULT_KEYS",
+        "Value": "[{\"arn\":\"arn:aws:secretsmanager:us-east-1:111122223333:secret:agentcontext-pilot/internal/review-example/bootstrap/vault-kek-v1-aBcDeF\",\"version\":\"55555555555555555555555555555555\",\"id\":\"kek-v1\"}]"
+       },
+       {
+        "Name": "PILOT_RECEIPT_KEY",
+        "Value": "{\"arn\":\"arn:aws:secretsmanager:us-east-1:111122223333:secret:agentcontext-pilot/internal/review-example/bootstrap/vault-receipt-aBcDeF\",\"version\":\"66666666666666666666666666666666\"}"
+       },
+       {
+        "Name": "SECRET_ACTIVE_KEY_ID",
+        "Value": "kek-v1"
+       }
+      ],
+      "Essential": true,
+      "HealthCheck": {
+       "Command": [
+        "CMD",
+        "node",
+        "-e",
+        "fetch('http://127.0.0.1:8080/readyz',{signal:AbortSignal.timeout(3500)}).then(r=>{process.exitCode=r.ok?0:1},()=>{process.exitCode=1})"
+       ],
+       "Interval": 30,
+       "Retries": 3,
+       "StartPeriod": 60,
+       "Timeout": 5
+      },
+      "Image": {
+       "Fn::Join": [
+        "",
+        [
+         "111122223333.dkr.ecr.us-east-1.",
+         {
+          "Ref": "AWS::URLSuffix"
+         },
+         "/pilot/credential@sha256:4444444444444444444444444444444444444444444444444444444444444444"
+        ]
+       ]
+      },
+      "LogConfiguration": {
+       "LogDriver": "awslogs",
+       "Options": {
+        "awslogs-group": {
+         "Ref": "credentialLogs06682853"
+        },
+        "awslogs-stream-prefix": "credential",
+        "awslogs-region": "us-east-1"
+       }
+      },
+      "Name": "credential",
+      "ReadonlyRootFilesystem": false,
+      "Secrets": [
+       {
+        "Name": "MONGODB_URI",
+        "ValueFrom": "arn:aws:secretsmanager:us-east-1:111122223333:secret:agentcontext-pilot/internal/review-example/bootstrap/credential-mongo-aBcDeF:::44444444444444444444444444444444"
+       }
+      ],
+      "StopTimeout": 60,
+      "User": "1000:1000"
+     }
+    ],
+    "Cpu": "256",
+    "ExecutionRoleArn": {
+     "Fn::GetAtt": [
+      "credentialImageAndBootstrapD3580C1E",
+      "Arn"
+     ]
+    },
+    "Family": "ac-internal-review-example-credential",
+    "Memory": "512",
+    "NetworkMode": "awsvpc",
+    "RequiresCompatibilities": [
+     "FARGATE"
+    ],
+    "RuntimePlatform": {
+     "CpuArchitecture": "X86_64",
+     "OperatingSystemFamily": "LINUX"
+    },
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ],
+    "TaskRoleArn": {
+     "Fn::GetAtt": [
+      "credentialTaskA970DC14",
+      "Arn"
+     ]
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/credential/Definition/Resource"
+   }
+  },
+  "credentialService6BB64C3A": {
+   "Type": "AWS::ECS::Service",
+   "Properties": {
+    "Cluster": {
+     "Ref": "ClusterEB0386A7"
+    },
+    "DeploymentConfiguration": {
+     "Alarms": {
+      "AlarmNames": [],
+      "Enable": false,
+      "Rollback": false
+     },
+     "DeploymentCircuitBreaker": {
+      "Enable": true,
+      "Rollback": true
+     },
+     "MaximumPercent": 100,
+     "MinimumHealthyPercent": 0
+    },
+    "DeploymentController": {
+     "Type": "ECS"
+    },
+    "DesiredCount": 0,
+    "EnableECSManagedTags": true,
+    "EnableExecuteCommand": false,
+    "LaunchType": "FARGATE",
+    "NetworkConfiguration": {
+     "AwsvpcConfiguration": {
+      "AssignPublicIp": "DISABLED",
+      "SecurityGroups": [
+       {
+        "Fn::GetAtt": [
+         "NetworkCredentialA29B1400",
+         "GroupId"
+        ]
+       }
+      ],
+      "Subnets": [
+       {
+        "Ref": "NetworkVpcpilotSubnet1SubnetC52769EC"
+       }
+      ]
+     }
+    },
+    "PlatformVersion": "1.4.0",
+    "PropagateTags": "SERVICE",
+    "ServiceName": "ac-internal-review-example-credential",
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ],
+    "TaskDefinition": {
+     "Ref": "credentialDefinitionD1F0EB9E"
+    }
+   },
+   "DependsOn": [
+    "credentialTaskDefaultPolicy00153B5C",
+    "credentialTaskA970DC14",
+    "NetworkVpcBootstrap4EAF3683",
+    "NetworkVpcEcrApi2346E672",
+    "NetworkVpcEcrDocker3B9231AE",
+    "NetworkVpcLogs87827AD6",
+    "NetworkVpcS334FC449B",
+    "NetworkVpcSqs5F6BD5C0"
+   ],
+   "Metadata": {
+    "aws:cdk:path": "Pilot/credential/Service/Service"
+   }
+  },
+  "Ingress0D3F461F": {
+   "Type": "AWS::ElasticLoadBalancingV2::LoadBalancer",
+   "Properties": {
+    "LoadBalancerAttributes": [
+     {
+      "Key": "deletion_protection.enabled",
+      "Value": "false"
+     },
+     {
+      "Key": "idle_timeout.timeout_seconds",
+      "Value": "60"
+     },
+     {
+      "Key": "routing.http.drop_invalid_header_fields.enabled",
+      "Value": "true"
+     }
+    ],
+    "Name": "ac-b7eb5f0892381529",
+    "Scheme": "internal",
+    "SecurityGroups": [
+     {
+      "Fn::GetAtt": [
+       "NetworkIngressFE0359B0",
+       "GroupId"
+      ]
+     }
+    ],
+    "Subnets": [
+     {
+      "Ref": "NetworkVpcpilotSubnet1SubnetC52769EC"
+     },
+     {
+      "Ref": "NetworkVpcpilotSubnet2SubnetD5857FC4"
+     }
+    ],
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ],
+    "Type": "application"
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Ingress/Resource"
+   }
+  },
+  "IngressHttpsF5176DC2": {
+   "Type": "AWS::ElasticLoadBalancingV2::Listener",
+   "Properties": {
+    "Certificates": [
+     {
+      "CertificateArn": "arn:aws:acm:us-east-1:111122223333:certificate/00000000-0000-4000-8000-000000000000"
+     }
+    ],
+    "DefaultActions": [
+     {
+      "TargetGroupArn": {
+       "Ref": "IngressHttpsApiGroupE092DF71"
+      },
+      "Type": "forward"
+     }
+    ],
+    "LoadBalancerArn": {
+     "Ref": "Ingress0D3F461F"
+    },
+    "Port": 443,
+    "Protocol": "HTTPS",
+    "SslPolicy": "ELBSecurityPolicy-TLS13-1-2-2021-06",
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ]
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Ingress/Https/Resource"
+   }
+  },
+  "IngressHttpsApiGroupE092DF71": {
+   "Type": "AWS::ElasticLoadBalancingV2::TargetGroup",
+   "Properties": {
+    "HealthCheckIntervalSeconds": 30,
+    "HealthCheckPath": "/readyz",
+    "HealthCheckTimeoutSeconds": 5,
+    "Matcher": {
+     "HttpCode": "200"
+    },
+    "Port": 8080,
+    "Protocol": "HTTP",
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ],
+    "TargetGroupAttributes": [
+     {
+      "Key": "deregistration_delay.timeout_seconds",
+      "Value": "30"
+     },
+     {
+      "Key": "stickiness.enabled",
+      "Value": "false"
+     }
+    ],
+    "TargetType": "ip",
+    "VpcId": {
+     "Ref": "NetworkVpc7FB7348F"
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Ingress/Https/ApiGroup/Resource"
+   }
+  },
+  "PrivateApiDns": {
+   "Type": "AWS::Route53::RecordSet",
+   "Properties": {
+    "AliasTarget": {
+     "DNSName": {
+      "Fn::GetAtt": [
+       "Ingress0D3F461F",
+       "DNSName"
+      ]
+     },
+     "HostedZoneId": {
+      "Fn::GetAtt": [
+       "Ingress0D3F461F",
+       "CanonicalHostedZoneID"
+      ]
+     }
+    },
+    "HostedZoneId": "Z0000000000",
+    "Name": "pilot.example.invalid",
+    "Type": "A"
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/PrivateApiDns"
+   }
+  }
+ },
+ "Outputs": {
+  "ExecutionQueueUrl": {
+   "Value": {
+    "Ref": "ExecutionQueue"
+   }
+  },
+  "DeadLetterQueueUrl": {
+   "Value": {
+    "Ref": "ExecutionDLQ"
+   }
+  },
+  "PublisherPolicyArn": {
+   "Value": {
+    "Ref": "PublisherPolicy"
+   }
+  },
+  "WorkerPolicyArn": {
+   "Value": {
+    "Ref": "WorkerPolicy"
+   }
+  },
+  "OperatorPolicyArn": {
+   "Value": {
+    "Ref": "OperatorPolicy"
+   }
+  },
+  "ApiUrl": {
+   "Value": "https://pilot.example.invalid"
+  },
+  "VpcId": {
+   "Value": {
+    "Ref": "NetworkVpc7FB7348F"
+   }
+  },
+  "PeeringId": {
+   "Value": {
+    "Ref": "NetworkPeer0B3B3EF7"
+   }
+  },
+  "ClusterName": {
+   "Value": {
+    "Ref": "ClusterEB0386A7"
+   }
+  },
+  "ArtifactBucket": {
+   "Value": {
+    "Ref": "ArtifactsBucket88671897"
+   }
+  },
+  "ArtifactReaderPolicyArn": {
+   "Value": {
+    "Ref": "ArtifactsRead3AC2DC9A"
+   }
+  },
+  "ArtifactCleanupPolicyArn": {
+   "Value": {
+    "Ref": "ArtifactsCleanup03311962"
+   }
+  },
+  "ScheduleGroup": {
+   "Value": {
+    "Ref": "MessagingSchedulesD8BF246F"
+   }
+  },
+  "ScheduleTargetArn": {
+   "Value": {
+    "Fn::GetAtt": [
+     "MessagingWakeupCC177F72",
+     "Arn"
+    ]
+   }
+  },
+  "ScheduleDeliveryRoleArn": {
+   "Value": {
+    "Fn::GetAtt": [
+     "MessagingSchedulerDeliveryAF894789",
+     "Arn"
+    ]
+   }
+  },
+  "ScheduleReconciliationPolicyArn": {
+   "Value": {
+    "Ref": "MessagingScheduleReconciliationE5298F96"
+   }
+  },
+  "SelectedSecretProvider": {
+   "Value": "mongodb"
+  }
+ }
+}

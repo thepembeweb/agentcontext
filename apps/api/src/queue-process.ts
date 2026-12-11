@@ -1,9 +1,11 @@
 import { deliverBackgroundNotification } from "./task-background-delivery";
 import { rejectQaMode } from "./qa-environment";
 import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { createServer, type Server } from "node:http";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { MongoExecutionOutbox, MongoSuspensionRecovery, MongoInfrastructure, settings, verifyFoundation } from "@agentcontext/adapters-mongodb";
+import { MongoExecutionOutbox, MongoSuspensionRecovery, MongoInfrastructure, pilotMongoSettings, settings, verifyFoundation } from "@agentcontext/adapters-mongodb";
 import { queueSettings, SqsExecutionQueue } from "@agentcontext/adapters-sqs";
 import { openDurableExecution, type DurableExecutionDependencies } from "./durable-execution";
 import { ServiceSettings,consumeOne,publishOne,reconcileSuspensions,serve } from "./queue-services";
@@ -35,7 +37,22 @@ async function main() {
     console.log(JSON.stringify({ role,identity,event: name,count,...(role === "worker" && { activeDeliveries }),...fields }));
   }
   event("queue_configured");
-  const runtime = await MongoInfrastructure.open(settings({ uri: env.MONGODB_URI,database: env.MONGODB_DATABASE,environment: env.MONGODB_ENVIRONMENT }));
+  const pilot = env.AGENTCONTEXT_PILOT === "true";
+  const runtime = await MongoInfrastructure.open(pilot ? pilotMongoSettings(env) :
+    settings({ uri: env.MONGODB_URI,database: env.MONGODB_DATABASE,environment: env.MONGODB_ENVIRONMENT }));
+  let readiness: Server | undefined;
+  async function markReady() {
+    if (!pilot || shutdown.signal.aborted) return;
+    readiness = createServer((request,response) => {
+      if (request.method !== "GET" || request.url !== "/readyz") return void response.writeHead(404).end();
+      if (shutdown.signal.aborted) return void response.writeHead(503).end();
+      void Promise.all([runtime.db.command({ ping: 1 }, { timeoutMS: 2500 }), queue.health()]).then(
+        () => response.writeHead(200).end(), () => response.writeHead(503).end()
+      );
+    });
+    readiness.listen(8080,"127.0.0.1");
+    await once(readiness,"listening");
+  }
   event("mongo_connected");
   let deadline: NodeJS.Timeout | undefined;
   const stop = () => {
@@ -59,6 +76,7 @@ async function main() {
       event("suspension_health",await new MongoSuspensionRecovery(runtime,clock,{ next: () => randomUUID() }).health()); return; }
     const common = { outbox,queue,config,identity,random: Math.random,event };
     if (role === "publisher") {
+      await markReady();
       event("publisher_ready");
       return await serve(1,shutdown.signal,config.backoffMs,() => publishOne(common),event);
     }
@@ -77,6 +95,7 @@ async function main() {
       event("repair_decision",{ classification: await host.store.reconcileDelivery(executionId,Number(epoch),operation) });
       return;
     }
+    await markReady();
     event("worker_ready",{ slots: config.concurrency });
     const worker = { ...common,runtime,execution };
     event("suspension_ready",{ slots: config.suspensionConcurrency,candidates: config.suspensionCandidates });
@@ -87,6 +106,8 @@ async function main() {
     try { await Promise.all(loops); } finally { shutdown.abort(); await Promise.allSettled(loops); }
   } finally {
     shutdown.abort();
+    const probe = readiness;
+    if (probe?.listening) await new Promise<void>(done => probe.close(() => done()));
     queue.close();
     await runtime.close();
     clearTimeout(deadline);

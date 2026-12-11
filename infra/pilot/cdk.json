@@ -1,0 +1,5 @@
+{
+  "app": "pnpm exec tsx src/app.ts",
+  "versionReporting": false,
+  "context": { "acknowledged-issue-numbers": [] }
+}
