@@ -1,5 +1,5 @@
 {
- "Description": "AgentContext M7.1 internal pilot foundation\nAgentContext M6.5 Standard execution delivery and scoped identity policies",
+ "Description": "AgentContext internal pilot workload isolation\nAgentContext M6.5 Standard execution delivery and scoped identity policies",
  "AWSTemplateFormatVersion": "2010-09-09",
  "Parameters": {
   "DeploymentApproval": {
@@ -306,6 +306,215 @@
   "NetworkVpcEcrApi2346E672": {
    "Type": "AWS::EC2::VPCEndpoint",
    "Properties": {
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": "ecr:GetAuthorizationToken",
+       "Condition": {
+        "ArnEquals": {
+         "aws:PrincipalArn": {
+          "Fn::GetAtt": [
+           "apiImageAndBootstrapD8555AE9",
+           "Arn"
+          ]
+         }
+        }
+       },
+       "Effect": "Allow",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": "*"
+      },
+      {
+       "Action": [
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:BatchGetImage",
+        "ecr:GetDownloadUrlForLayer"
+       ],
+       "Condition": {
+        "ArnEquals": {
+         "aws:PrincipalArn": {
+          "Fn::GetAtt": [
+           "apiImageAndBootstrapD8555AE9",
+           "Arn"
+          ]
+         }
+        }
+       },
+       "Effect": "Allow",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          "arn:",
+          {
+           "Ref": "AWS::Partition"
+          },
+          ":ecr:us-east-1:111122223333:repository/pilot/api"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": "ecr:GetAuthorizationToken",
+       "Condition": {
+        "ArnEquals": {
+         "aws:PrincipalArn": {
+          "Fn::GetAtt": [
+           "publisherImageAndBootstrap13188049",
+           "Arn"
+          ]
+         }
+        }
+       },
+       "Effect": "Allow",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": "*"
+      },
+      {
+       "Action": [
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:BatchGetImage",
+        "ecr:GetDownloadUrlForLayer"
+       ],
+       "Condition": {
+        "ArnEquals": {
+         "aws:PrincipalArn": {
+          "Fn::GetAtt": [
+           "publisherImageAndBootstrap13188049",
+           "Arn"
+          ]
+         }
+        }
+       },
+       "Effect": "Allow",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          "arn:",
+          {
+           "Ref": "AWS::Partition"
+          },
+          ":ecr:us-east-1:111122223333:repository/pilot/publisher"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": "ecr:GetAuthorizationToken",
+       "Condition": {
+        "ArnEquals": {
+         "aws:PrincipalArn": {
+          "Fn::GetAtt": [
+           "executionImageAndBootstrapEB239D9B",
+           "Arn"
+          ]
+         }
+        }
+       },
+       "Effect": "Allow",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": "*"
+      },
+      {
+       "Action": [
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:BatchGetImage",
+        "ecr:GetDownloadUrlForLayer"
+       ],
+       "Condition": {
+        "ArnEquals": {
+         "aws:PrincipalArn": {
+          "Fn::GetAtt": [
+           "executionImageAndBootstrapEB239D9B",
+           "Arn"
+          ]
+         }
+        }
+       },
+       "Effect": "Allow",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          "arn:",
+          {
+           "Ref": "AWS::Partition"
+          },
+          ":ecr:us-east-1:111122223333:repository/pilot/execution"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": "ecr:GetAuthorizationToken",
+       "Condition": {
+        "ArnEquals": {
+         "aws:PrincipalArn": {
+          "Fn::GetAtt": [
+           "credentialImageAndBootstrapD3580C1E",
+           "Arn"
+          ]
+         }
+        }
+       },
+       "Effect": "Allow",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": "*"
+      },
+      {
+       "Action": [
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:BatchGetImage",
+        "ecr:GetDownloadUrlForLayer"
+       ],
+       "Condition": {
+        "ArnEquals": {
+         "aws:PrincipalArn": {
+          "Fn::GetAtt": [
+           "credentialImageAndBootstrapD3580C1E",
+           "Arn"
+          ]
+         }
+        }
+       },
+       "Effect": "Allow",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          "arn:",
+          {
+           "Ref": "AWS::Partition"
+          },
+          ":ecr:us-east-1:111122223333:repository/pilot/credential"
+         ]
+        ]
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
     "PrivateDnsEnabled": true,
     "SecurityGroupIds": [
      {
@@ -363,6 +572,143 @@
   "NetworkVpcEcrDocker3B9231AE": {
    "Type": "AWS::EC2::VPCEndpoint",
    "Properties": {
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": [
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:BatchGetImage",
+        "ecr:GetDownloadUrlForLayer"
+       ],
+       "Condition": {
+        "ArnEquals": {
+         "aws:PrincipalArn": {
+          "Fn::GetAtt": [
+           "apiImageAndBootstrapD8555AE9",
+           "Arn"
+          ]
+         }
+        }
+       },
+       "Effect": "Allow",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          "arn:",
+          {
+           "Ref": "AWS::Partition"
+          },
+          ":ecr:us-east-1:111122223333:repository/pilot/api"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": [
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:BatchGetImage",
+        "ecr:GetDownloadUrlForLayer"
+       ],
+       "Condition": {
+        "ArnEquals": {
+         "aws:PrincipalArn": {
+          "Fn::GetAtt": [
+           "publisherImageAndBootstrap13188049",
+           "Arn"
+          ]
+         }
+        }
+       },
+       "Effect": "Allow",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          "arn:",
+          {
+           "Ref": "AWS::Partition"
+          },
+          ":ecr:us-east-1:111122223333:repository/pilot/publisher"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": [
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:BatchGetImage",
+        "ecr:GetDownloadUrlForLayer"
+       ],
+       "Condition": {
+        "ArnEquals": {
+         "aws:PrincipalArn": {
+          "Fn::GetAtt": [
+           "executionImageAndBootstrapEB239D9B",
+           "Arn"
+          ]
+         }
+        }
+       },
+       "Effect": "Allow",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          "arn:",
+          {
+           "Ref": "AWS::Partition"
+          },
+          ":ecr:us-east-1:111122223333:repository/pilot/execution"
+         ]
+        ]
+       }
+      },
+      {
+       "Action": [
+        "ecr:BatchCheckLayerAvailability",
+        "ecr:BatchGetImage",
+        "ecr:GetDownloadUrlForLayer"
+       ],
+       "Condition": {
+        "ArnEquals": {
+         "aws:PrincipalArn": {
+          "Fn::GetAtt": [
+           "credentialImageAndBootstrapD3580C1E",
+           "Arn"
+          ]
+         }
+        }
+       },
+       "Effect": "Allow",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          "arn:",
+          {
+           "Ref": "AWS::Partition"
+          },
+          ":ecr:us-east-1:111122223333:repository/pilot/credential"
+         ]
+        ]
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
     "PrivateDnsEnabled": true,
     "SecurityGroupIds": [
      {
@@ -420,6 +766,115 @@
   "NetworkVpcLogs87827AD6": {
    "Type": "AWS::EC2::VPCEndpoint",
    "Properties": {
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": [
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+       ],
+       "Condition": {
+        "ArnEquals": {
+         "aws:PrincipalArn": {
+          "Fn::GetAtt": [
+           "apiImageAndBootstrapD8555AE9",
+           "Arn"
+          ]
+         }
+        }
+       },
+       "Effect": "Allow",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": {
+        "Fn::GetAtt": [
+         "apiLogsE6811F36",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": [
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+       ],
+       "Condition": {
+        "ArnEquals": {
+         "aws:PrincipalArn": {
+          "Fn::GetAtt": [
+           "publisherImageAndBootstrap13188049",
+           "Arn"
+          ]
+         }
+        }
+       },
+       "Effect": "Allow",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": {
+        "Fn::GetAtt": [
+         "publisherLogs1CBDB2DE",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": [
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+       ],
+       "Condition": {
+        "ArnEquals": {
+         "aws:PrincipalArn": {
+          "Fn::GetAtt": [
+           "executionImageAndBootstrapEB239D9B",
+           "Arn"
+          ]
+         }
+        }
+       },
+       "Effect": "Allow",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": {
+        "Fn::GetAtt": [
+         "executionLogsD2137251",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": [
+        "logs:CreateLogStream",
+        "logs:PutLogEvents"
+       ],
+       "Condition": {
+        "ArnEquals": {
+         "aws:PrincipalArn": {
+          "Fn::GetAtt": [
+           "credentialImageAndBootstrapD3580C1E",
+           "Arn"
+          ]
+         }
+        }
+       },
+       "Effect": "Allow",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": {
+        "Fn::GetAtt": [
+         "credentialLogs06682853",
+         "Arn"
+        ]
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
     "PrivateDnsEnabled": true,
     "SecurityGroupIds": [
      {
@@ -477,11 +932,128 @@
   "NetworkVpcSqs5F6BD5C0": {
    "Type": "AWS::EC2::VPCEndpoint",
    "Properties": {
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": "sqs:GetQueueAttributes",
+       "Condition": {
+        "ArnEquals": {
+         "aws:PrincipalArn": {
+          "Fn::GetAtt": [
+           "publisherTask2B58E28F",
+           "Arn"
+          ]
+         }
+        }
+       },
+       "Effect": "Allow",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": [
+        {
+         "Fn::GetAtt": [
+          "ExecutionQueue",
+          "Arn"
+         ]
+        },
+        {
+         "Fn::GetAtt": [
+          "ExecutionDLQ",
+          "Arn"
+         ]
+        }
+       ]
+      },
+      {
+       "Action": "sqs:SendMessage",
+       "Condition": {
+        "ArnEquals": {
+         "aws:PrincipalArn": {
+          "Fn::GetAtt": [
+           "publisherTask2B58E28F",
+           "Arn"
+          ]
+         }
+        }
+       },
+       "Effect": "Allow",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": {
+        "Fn::GetAtt": [
+         "ExecutionQueue",
+         "Arn"
+        ]
+       }
+      },
+      {
+       "Action": "sqs:GetQueueAttributes",
+       "Condition": {
+        "ArnEquals": {
+         "aws:PrincipalArn": {
+          "Fn::GetAtt": [
+           "executionTask0F0220F7",
+           "Arn"
+          ]
+         }
+        }
+       },
+       "Effect": "Allow",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": [
+        {
+         "Fn::GetAtt": [
+          "ExecutionQueue",
+          "Arn"
+         ]
+        },
+        {
+         "Fn::GetAtt": [
+          "ExecutionDLQ",
+          "Arn"
+         ]
+        }
+       ]
+      },
+      {
+       "Action": [
+        "sqs:ReceiveMessage",
+        "sqs:DeleteMessage",
+        "sqs:ChangeMessageVisibility"
+       ],
+       "Condition": {
+        "ArnEquals": {
+         "aws:PrincipalArn": {
+          "Fn::GetAtt": [
+           "executionTask0F0220F7",
+           "Arn"
+          ]
+         }
+        }
+       },
+       "Effect": "Allow",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": {
+        "Fn::GetAtt": [
+         "ExecutionQueue",
+         "Arn"
+        ]
+       }
+      }
+     ],
+     "Version": "2012-10-17"
+    },
     "PrivateDnsEnabled": true,
     "SecurityGroupIds": [
      {
       "Fn::GetAtt": [
-       "NetworkServiceEndpointsFB7A06AA",
+       "NetworkQueueEndpointA874FCCF",
        "GroupId"
       ]
      }
@@ -534,6 +1106,137 @@
   "NetworkVpcBootstrap4EAF3683": {
    "Type": "AWS::EC2::VPCEndpoint",
    "Properties": {
+    "PolicyDocument": {
+     "Statement": [
+      {
+       "Action": "secretsmanager:GetSecretValue",
+       "Condition": {
+        "StringEquals": {
+         "secretsmanager:VersionId": "11111111111111111111111111111111"
+        },
+        "ArnEquals": {
+         "aws:PrincipalArn": {
+          "Fn::GetAtt": [
+           "apiImageAndBootstrapD8555AE9",
+           "Arn"
+          ]
+         }
+        }
+       },
+       "Effect": "Allow",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": "arn:aws:secretsmanager:us-east-1:111122223333:secret:agentcontext-pilot/internal/review-example/bootstrap/api-mongo-aBcDeF"
+      },
+      {
+       "Action": "secretsmanager:GetSecretValue",
+       "Condition": {
+        "StringEquals": {
+         "secretsmanager:VersionId": "22222222222222222222222222222222"
+        },
+        "ArnEquals": {
+         "aws:PrincipalArn": {
+          "Fn::GetAtt": [
+           "publisherImageAndBootstrap13188049",
+           "Arn"
+          ]
+         }
+        }
+       },
+       "Effect": "Allow",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": "arn:aws:secretsmanager:us-east-1:111122223333:secret:agentcontext-pilot/internal/review-example/bootstrap/publisher-mongo-aBcDeF"
+      },
+      {
+       "Action": "secretsmanager:GetSecretValue",
+       "Condition": {
+        "StringEquals": {
+         "secretsmanager:VersionId": "33333333333333333333333333333333"
+        },
+        "ArnEquals": {
+         "aws:PrincipalArn": {
+          "Fn::GetAtt": [
+           "executionImageAndBootstrapEB239D9B",
+           "Arn"
+          ]
+         }
+        }
+       },
+       "Effect": "Allow",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": "arn:aws:secretsmanager:us-east-1:111122223333:secret:agentcontext-pilot/internal/review-example/bootstrap/execution-mongo-aBcDeF"
+      },
+      {
+       "Action": "secretsmanager:GetSecretValue",
+       "Condition": {
+        "StringEquals": {
+         "secretsmanager:VersionId": "44444444444444444444444444444444"
+        },
+        "ArnEquals": {
+         "aws:PrincipalArn": {
+          "Fn::GetAtt": [
+           "credentialImageAndBootstrapD3580C1E",
+           "Arn"
+          ]
+         }
+        }
+       },
+       "Effect": "Allow",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": "arn:aws:secretsmanager:us-east-1:111122223333:secret:agentcontext-pilot/internal/review-example/bootstrap/credential-mongo-aBcDeF"
+      },
+      {
+       "Action": "secretsmanager:GetSecretValue",
+       "Condition": {
+        "StringEquals": {
+         "secretsmanager:VersionId": "55555555555555555555555555555555"
+        },
+        "ArnEquals": {
+         "aws:PrincipalArn": {
+          "Fn::GetAtt": [
+           "credentialTaskA970DC14",
+           "Arn"
+          ]
+         }
+        }
+       },
+       "Effect": "Allow",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": "arn:aws:secretsmanager:us-east-1:111122223333:secret:agentcontext-pilot/internal/review-example/bootstrap/vault-kek-v1-aBcDeF"
+      },
+      {
+       "Action": "secretsmanager:GetSecretValue",
+       "Condition": {
+        "StringEquals": {
+         "secretsmanager:VersionId": "66666666666666666666666666666666"
+        },
+        "ArnEquals": {
+         "aws:PrincipalArn": {
+          "Fn::GetAtt": [
+           "credentialTaskA970DC14",
+           "Arn"
+          ]
+         }
+        }
+       },
+       "Effect": "Allow",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": "arn:aws:secretsmanager:us-east-1:111122223333:secret:agentcontext-pilot/internal/review-example/bootstrap/vault-receipt-aBcDeF"
+      }
+     ],
+     "Version": "2012-10-17"
+    },
     "PrivateDnsEnabled": true,
     "SecurityGroupIds": [
      {
@@ -594,10 +1297,39 @@
     "PolicyDocument": {
      "Statement": [
       {
+       "Action": "s3:GetObject",
+       "Effect": "Allow",
+       "Principal": {
+        "AWS": "*"
+       },
+       "Resource": {
+        "Fn::Join": [
+         "",
+         [
+          "arn:",
+          {
+           "Ref": "AWS::Partition"
+          },
+          ":s3:::prod-us-east-1-starport-layer-bucket/*"
+         ]
+        ]
+       }
+      },
+      {
        "Action": [
         "s3:GetBucketPublicAccessBlock",
         "s3:GetBucketVersioning"
        ],
+       "Condition": {
+        "ArnEquals": {
+         "aws:PrincipalArn": {
+          "Fn::GetAtt": [
+           "executionTask0F0220F7",
+           "Arn"
+          ]
+         }
+        }
+       },
        "Effect": "Allow",
        "Principal": {
         "AWS": "*"
@@ -611,6 +1343,16 @@
       },
       {
        "Action": "s3:GetObject",
+       "Condition": {
+        "ArnEquals": {
+         "aws:PrincipalArn": {
+          "Fn::GetAtt": [
+           "executionTask0F0220F7",
+           "Arn"
+          ]
+         }
+        }
+       },
        "Effect": "Allow",
        "Principal": {
         "AWS": "*"
@@ -632,6 +1374,16 @@
       },
       {
        "Action": "s3:PutObject",
+       "Condition": {
+        "ArnEquals": {
+         "aws:PrincipalArn": {
+          "Fn::GetAtt": [
+           "executionTask0F0220F7",
+           "Arn"
+          ]
+         }
+        }
+       },
        "Effect": "Allow",
        "Principal": {
         "AWS": "*"
@@ -647,59 +1399,6 @@
            ]
           },
           "/review-example/artifacts/0123012301230123012301230123012301230123012301230123012301230123/*"
-         ]
-        ]
-       }
-      },
-      {
-       "Action": "s3:DeleteObjectVersion",
-       "Effect": "Allow",
-       "Principal": {
-        "AWS": "*"
-       },
-       "Resource": {
-        "Fn::Join": [
-         "",
-         [
-          {
-           "Fn::GetAtt": [
-            "ArtifactsBucket88671897",
-            "Arn"
-           ]
-          },
-          "/review-example/artifacts/0123012301230123012301230123012301230123012301230123012301230123/*"
-         ]
-        ]
-       }
-      },
-      {
-       "Action": "s3:ListBucket",
-       "Effect": "Allow",
-       "Principal": {
-        "AWS": "*"
-       },
-       "Resource": {
-        "Fn::GetAtt": [
-         "ArtifactsBucket88671897",
-         "Arn"
-        ]
-       }
-      },
-      {
-       "Action": "s3:GetObject",
-       "Effect": "Allow",
-       "Principal": {
-        "AWS": "*"
-       },
-       "Resource": {
-        "Fn::Join": [
-         "",
-         [
-          "arn:",
-          {
-           "Ref": "AWS::Partition"
-          },
-          ":s3:::prod-us-east-1-starport-layer-bucket/*"
          ]
         ]
        }
@@ -812,7 +1511,7 @@
   "NetworkPeerRoute15C820D45": {
    "Type": "AWS::EC2::Route",
    "Properties": {
-    "DestinationCidrBlock": "10.90.0.0/16",
+    "DestinationCidrBlock": "10.90.2.0/24",
     "RouteTableId": {
      "Ref": "NetworkVpcpilotSubnet1RouteTable7ABB9022"
     },
@@ -824,10 +1523,25 @@
     "aws:cdk:path": "Pilot/Network/PeerRoute1"
    }
   },
+  "NetworkIngressPeerRoute1BA0DEC68": {
+   "Type": "AWS::EC2::Route",
+   "Properties": {
+    "DestinationCidrBlock": "10.90.1.0/24",
+    "RouteTableId": {
+     "Ref": "NetworkVpcpilotSubnet1RouteTable7ABB9022"
+    },
+    "VpcPeeringConnectionId": {
+     "Ref": "NetworkPeer0B3B3EF7"
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Network/IngressPeerRoute1"
+   }
+  },
   "NetworkPeerRoute2E954B45E": {
    "Type": "AWS::EC2::Route",
    "Properties": {
-    "DestinationCidrBlock": "10.90.0.0/16",
+    "DestinationCidrBlock": "10.90.2.0/24",
     "RouteTableId": {
      "Ref": "NetworkVpcpilotSubnet2RouteTable695DE024"
     },
@@ -837,6 +1551,21 @@
    },
    "Metadata": {
     "aws:cdk:path": "Pilot/Network/PeerRoute2"
+   }
+  },
+  "NetworkIngressPeerRoute27816F0A2": {
+   "Type": "AWS::EC2::Route",
+   "Properties": {
+    "DestinationCidrBlock": "10.90.1.0/24",
+    "RouteTableId": {
+     "Ref": "NetworkVpcpilotSubnet2RouteTable695DE024"
+    },
+    "VpcPeeringConnectionId": {
+     "Ref": "NetworkPeer0B3B3EF7"
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Network/IngressPeerRoute2"
    }
   },
   "NetworkIngressFE0359B0": {
@@ -960,7 +1689,7 @@
   "NetworkServiceEndpointsfromPilotNetworkApiDB62A9784439B90665E": {
    "Type": "AWS::EC2::SecurityGroupIngress",
    "Properties": {
-    "Description": "Regional AWS interface endpoints",
+    "Description": "Image, log and bootstrap endpoints",
     "FromPort": 443,
     "GroupId": {
      "Fn::GetAtt": [
@@ -984,7 +1713,7 @@
   "NetworkServiceEndpointsfromPilotNetworkPublisher237F6F16443787081F1": {
    "Type": "AWS::EC2::SecurityGroupIngress",
    "Properties": {
-    "Description": "Regional AWS interface endpoints",
+    "Description": "Image, log and bootstrap endpoints",
     "FromPort": 443,
     "GroupId": {
      "Fn::GetAtt": [
@@ -1008,7 +1737,7 @@
   "NetworkServiceEndpointsfromPilotNetworkExecution582871FF443EF55B376": {
    "Type": "AWS::EC2::SecurityGroupIngress",
    "Properties": {
-    "Description": "Regional AWS interface endpoints",
+    "Description": "Image, log and bootstrap endpoints",
     "FromPort": 443,
     "GroupId": {
      "Fn::GetAtt": [
@@ -1032,7 +1761,7 @@
   "NetworkServiceEndpointsfromPilotNetworkCredentialD7DEF92F443AB8FF323": {
    "Type": "AWS::EC2::SecurityGroupIngress",
    "Properties": {
-    "Description": "Regional AWS interface endpoints",
+    "Description": "Image, log and bootstrap endpoints",
     "FromPort": 443,
     "GroupId": {
      "Fn::GetAtt": [
@@ -1051,6 +1780,101 @@
    },
    "Metadata": {
     "aws:cdk:path": "Pilot/Network/ServiceEndpoints/from PilotNetworkCredentialD7DEF92F:443"
+   }
+  },
+  "NetworkQueueEndpointA874FCCF": {
+   "Type": "AWS::EC2::SecurityGroup",
+   "Properties": {
+    "GroupDescription": "Pilot/Network/QueueEndpoint",
+    "SecurityGroupEgress": [
+     {
+      "CidrIp": "255.255.255.255/32",
+      "Description": "Disallow all traffic",
+      "FromPort": 252,
+      "IpProtocol": "icmp",
+      "ToPort": 86
+     }
+    ],
+    "Tags": [
+     {
+      "Key": "Application",
+      "Value": "agentcontext"
+     },
+     {
+      "Key": "CostCenter",
+      "Value": "offline-review"
+     },
+     {
+      "Key": "Deployment",
+      "Value": "review-example"
+     },
+     {
+      "Key": "Environment",
+      "Value": "internal"
+     },
+     {
+      "Key": "Owner",
+      "Value": "pilot-review"
+     },
+     {
+      "Key": "Project",
+      "Value": "AgentContext"
+     }
+    ],
+    "VpcId": {
+     "Ref": "NetworkVpc7FB7348F"
+    }
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Network/QueueEndpoint/Resource"
+   }
+  },
+  "NetworkQueueEndpointfromPilotNetworkPublisher237F6F16443C3AD07F1": {
+   "Type": "AWS::EC2::SecurityGroupIngress",
+   "Properties": {
+    "Description": "Execution queue endpoint",
+    "FromPort": 443,
+    "GroupId": {
+     "Fn::GetAtt": [
+      "NetworkQueueEndpointA874FCCF",
+      "GroupId"
+     ]
+    },
+    "IpProtocol": "tcp",
+    "SourceSecurityGroupId": {
+     "Fn::GetAtt": [
+      "NetworkPublisher00772690",
+      "GroupId"
+     ]
+    },
+    "ToPort": 443
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Network/QueueEndpoint/from PilotNetworkPublisher237F6F16:443"
+   }
+  },
+  "NetworkQueueEndpointfromPilotNetworkExecution582871FF4432015949C": {
+   "Type": "AWS::EC2::SecurityGroupIngress",
+   "Properties": {
+    "Description": "Execution queue endpoint",
+    "FromPort": 443,
+    "GroupId": {
+     "Fn::GetAtt": [
+      "NetworkQueueEndpointA874FCCF",
+      "GroupId"
+     ]
+    },
+    "IpProtocol": "tcp",
+    "SourceSecurityGroupId": {
+     "Fn::GetAtt": [
+      "NetworkExecution8198257F",
+      "GroupId"
+     ]
+    },
+    "ToPort": 443
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Network/QueueEndpoint/from PilotNetworkExecution582871FF:443"
    }
   },
   "NetworkApi12AD6A44": {
@@ -1127,7 +1951,7 @@
   "NetworkApitoPilotNetworkServiceEndpoints2CF2B47B443D5D40F1B": {
    "Type": "AWS::EC2::SecurityGroupEgress",
    "Properties": {
-    "Description": "Regional AWS interface endpoints",
+    "Description": "Image, log and bootstrap endpoints",
     "DestinationSecurityGroupId": {
      "Fn::GetAtt": [
       "NetworkServiceEndpointsFB7A06AA",
@@ -1217,7 +2041,7 @@
   "NetworkPublishertoPilotNetworkServiceEndpoints2CF2B47B443AE12DA24": {
    "Type": "AWS::EC2::SecurityGroupEgress",
    "Properties": {
-    "Description": "Regional AWS interface endpoints",
+    "Description": "Image, log and bootstrap endpoints",
     "DestinationSecurityGroupId": {
      "Fn::GetAtt": [
       "NetworkServiceEndpointsFB7A06AA",
@@ -1236,6 +2060,30 @@
    },
    "Metadata": {
     "aws:cdk:path": "Pilot/Network/Publisher/to PilotNetworkServiceEndpoints2CF2B47B:443"
+   }
+  },
+  "NetworkPublishertoPilotNetworkQueueEndpoint84D1645F443F71DED48": {
+   "Type": "AWS::EC2::SecurityGroupEgress",
+   "Properties": {
+    "Description": "Execution queue endpoint",
+    "DestinationSecurityGroupId": {
+     "Fn::GetAtt": [
+      "NetworkQueueEndpointA874FCCF",
+      "GroupId"
+     ]
+    },
+    "FromPort": 443,
+    "GroupId": {
+     "Fn::GetAtt": [
+      "NetworkPublisher00772690",
+      "GroupId"
+     ]
+    },
+    "IpProtocol": "tcp",
+    "ToPort": 443
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Network/Publisher/to PilotNetworkQueueEndpoint84D1645F:443"
    }
   },
   "NetworkPublishertopl0000000044337B569F5": {
@@ -1307,7 +2155,7 @@
   "NetworkExecutiontoPilotNetworkServiceEndpoints2CF2B47B4436A63F8DD": {
    "Type": "AWS::EC2::SecurityGroupEgress",
    "Properties": {
-    "Description": "Regional AWS interface endpoints",
+    "Description": "Image, log and bootstrap endpoints",
     "DestinationSecurityGroupId": {
      "Fn::GetAtt": [
       "NetworkServiceEndpointsFB7A06AA",
@@ -1326,6 +2174,30 @@
    },
    "Metadata": {
     "aws:cdk:path": "Pilot/Network/Execution/to PilotNetworkServiceEndpoints2CF2B47B:443"
+   }
+  },
+  "NetworkExecutiontoPilotNetworkQueueEndpoint84D1645F443E330AC00": {
+   "Type": "AWS::EC2::SecurityGroupEgress",
+   "Properties": {
+    "Description": "Execution queue endpoint",
+    "DestinationSecurityGroupId": {
+     "Fn::GetAtt": [
+      "NetworkQueueEndpointA874FCCF",
+      "GroupId"
+     ]
+    },
+    "FromPort": 443,
+    "GroupId": {
+     "Fn::GetAtt": [
+      "NetworkExecution8198257F",
+      "GroupId"
+     ]
+    },
+    "IpProtocol": "tcp",
+    "ToPort": 443
+   },
+   "Metadata": {
+    "aws:cdk:path": "Pilot/Network/Execution/to PilotNetworkQueueEndpoint84D1645F:443"
    }
   },
   "NetworkExecutiontopl000000004432C9FAE23": {
@@ -1397,7 +2269,7 @@
   "NetworkCredentialtoPilotNetworkServiceEndpoints2CF2B47B443A4FB003E": {
    "Type": "AWS::EC2::SecurityGroupEgress",
    "Properties": {
-    "Description": "Regional AWS interface endpoints",
+    "Description": "Image, log and bootstrap endpoints",
     "DestinationSecurityGroupId": {
      "Fn::GetAtt": [
       "NetworkServiceEndpointsFB7A06AA",
@@ -2527,10 +3399,12 @@
        }
       },
       {
-       "Action": [
-        "secretsmanager:GetSecretValue",
-        "secretsmanager:DescribeSecret"
-       ],
+       "Action": "secretsmanager:GetSecretValue",
+       "Condition": {
+        "StringEquals": {
+         "secretsmanager:VersionId": "11111111111111111111111111111111"
+        }
+       },
        "Effect": "Allow",
        "Resource": "arn:aws:secretsmanager:us-east-1:111122223333:secret:agentcontext-pilot/internal/review-example/bootstrap/api-mongo-aBcDeF"
       }
@@ -2620,9 +3494,19 @@
      "Statement": [
       {
        "Action": [
-        "secretsmanager:GetSecretValue",
-        "secretsmanager:BatchGetSecretValue",
-        "kms:Decrypt"
+        "sts:AssumeRole*",
+        "iam:PassRole"
+       ],
+       "Effect": "Deny",
+       "Resource": "*"
+      },
+      {
+       "Action": [
+        "secretsmanager:*",
+        "kms:Decrypt",
+        "kms:ReEncrypt*",
+        "kms:GenerateDataKey*",
+        "kms:CreateGrant"
        ],
        "Effect": "Deny",
        "Resource": "*"
@@ -2731,6 +3615,10 @@
        {
         "Name": "AGENTCONTEXT_API_ORIGIN",
         "Value": "https://pilot.example.invalid"
+       },
+       {
+        "Name": "AGENTCONTEXT_ALB_PROXY_CIDR",
+        "Value": "10.100.0.0/24"
        }
       ],
       "Essential": true,
@@ -2758,6 +3646,14 @@
         ]
        ]
       },
+      "LinuxParameters": {
+       "Capabilities": {
+        "Drop": [
+         "ALL"
+        ]
+       },
+       "InitProcessEnabled": true
+      },
       "LogConfiguration": {
        "LogDriver": "awslogs",
        "Options": {
@@ -2779,7 +3675,7 @@
       "Secrets": [
        {
         "Name": "MONGODB_URI",
-        "ValueFrom": "arn:aws:secretsmanager:us-east-1:111122223333:secret:agentcontext-pilot/internal/review-example/bootstrap/api-mongo-aBcDeF:::11111111111111111111111111111111"
+        "ValueFrom": "arn:aws:secretsmanager:us-east-1:111122223333:secret:agentcontext-pilot/internal/review-example/bootstrap/api-mongo-aBcDeF::11111111111111111111111111111111"
        }
       ],
       "StopTimeout": 60,
@@ -3052,10 +3948,12 @@
        }
       },
       {
-       "Action": [
-        "secretsmanager:GetSecretValue",
-        "secretsmanager:DescribeSecret"
-       ],
+       "Action": "secretsmanager:GetSecretValue",
+       "Condition": {
+        "StringEquals": {
+         "secretsmanager:VersionId": "22222222222222222222222222222222"
+        }
+       },
        "Effect": "Allow",
        "Resource": "arn:aws:secretsmanager:us-east-1:111122223333:secret:agentcontext-pilot/internal/review-example/bootstrap/publisher-mongo-aBcDeF"
       }
@@ -3150,9 +4048,19 @@
      "Statement": [
       {
        "Action": [
-        "secretsmanager:GetSecretValue",
-        "secretsmanager:BatchGetSecretValue",
-        "kms:Decrypt"
+        "sts:AssumeRole*",
+        "iam:PassRole"
+       ],
+       "Effect": "Deny",
+       "Resource": "*"
+      },
+      {
+       "Action": [
+        "secretsmanager:*",
+        "kms:Decrypt",
+        "kms:ReEncrypt*",
+        "kms:GenerateDataKey*",
+        "kms:CreateGrant"
        ],
        "Effect": "Deny",
        "Resource": "*"
@@ -3302,6 +4210,14 @@
         ]
        ]
       },
+      "LinuxParameters": {
+       "Capabilities": {
+        "Drop": [
+         "ALL"
+        ]
+       },
+       "InitProcessEnabled": true
+      },
       "LogConfiguration": {
        "LogDriver": "awslogs",
        "Options": {
@@ -3317,7 +4233,7 @@
       "Secrets": [
        {
         "Name": "MONGODB_URI",
-        "ValueFrom": "arn:aws:secretsmanager:us-east-1:111122223333:secret:agentcontext-pilot/internal/review-example/bootstrap/publisher-mongo-aBcDeF:::22222222222222222222222222222222"
+        "ValueFrom": "arn:aws:secretsmanager:us-east-1:111122223333:secret:agentcontext-pilot/internal/review-example/bootstrap/publisher-mongo-aBcDeF::22222222222222222222222222222222"
        }
       ],
       "StopTimeout": 60,
@@ -3578,10 +4494,12 @@
        }
       },
       {
-       "Action": [
-        "secretsmanager:GetSecretValue",
-        "secretsmanager:DescribeSecret"
-       ],
+       "Action": "secretsmanager:GetSecretValue",
+       "Condition": {
+        "StringEquals": {
+         "secretsmanager:VersionId": "33333333333333333333333333333333"
+        }
+       },
        "Effect": "Allow",
        "Resource": "arn:aws:secretsmanager:us-east-1:111122223333:secret:agentcontext-pilot/internal/review-example/bootstrap/execution-mongo-aBcDeF"
       }
@@ -3679,9 +4597,19 @@
      "Statement": [
       {
        "Action": [
-        "secretsmanager:GetSecretValue",
-        "secretsmanager:BatchGetSecretValue",
-        "kms:Decrypt"
+        "sts:AssumeRole*",
+        "iam:PassRole"
+       ],
+       "Effect": "Deny",
+       "Resource": "*"
+      },
+      {
+       "Action": [
+        "secretsmanager:*",
+        "kms:Decrypt",
+        "kms:ReEncrypt*",
+        "kms:GenerateDataKey*",
+        "kms:CreateGrant"
        ],
        "Effect": "Deny",
        "Resource": "*"
@@ -3849,6 +4777,14 @@
         ]
        ]
       },
+      "LinuxParameters": {
+       "Capabilities": {
+        "Drop": [
+         "ALL"
+        ]
+       },
+       "InitProcessEnabled": true
+      },
       "LogConfiguration": {
        "LogDriver": "awslogs",
        "Options": {
@@ -3864,7 +4800,7 @@
       "Secrets": [
        {
         "Name": "MONGODB_URI",
-        "ValueFrom": "arn:aws:secretsmanager:us-east-1:111122223333:secret:agentcontext-pilot/internal/review-example/bootstrap/execution-mongo-aBcDeF:::33333333333333333333333333333333"
+        "ValueFrom": "arn:aws:secretsmanager:us-east-1:111122223333:secret:agentcontext-pilot/internal/review-example/bootstrap/execution-mongo-aBcDeF::33333333333333333333333333333333"
        }
       ],
       "StopTimeout": 60,
@@ -4125,10 +5061,12 @@
        }
       },
       {
-       "Action": [
-        "secretsmanager:GetSecretValue",
-        "secretsmanager:DescribeSecret"
-       ],
+       "Action": "secretsmanager:GetSecretValue",
+       "Condition": {
+        "StringEquals": {
+         "secretsmanager:VersionId": "44444444444444444444444444444444"
+        }
+       },
        "Effect": "Allow",
        "Resource": "arn:aws:secretsmanager:us-east-1:111122223333:secret:agentcontext-pilot/internal/review-example/bootstrap/credential-mongo-aBcDeF"
       }
@@ -4217,12 +5155,30 @@
     "PolicyDocument": {
      "Statement": [
       {
+       "Action": [
+        "sts:AssumeRole*",
+        "iam:PassRole"
+       ],
+       "Effect": "Deny",
+       "Resource": "*"
+      },
+      {
        "Action": "secretsmanager:GetSecretValue",
+       "Condition": {
+        "StringEquals": {
+         "secretsmanager:VersionId": "55555555555555555555555555555555"
+        }
+       },
        "Effect": "Allow",
        "Resource": "arn:aws:secretsmanager:us-east-1:111122223333:secret:agentcontext-pilot/internal/review-example/bootstrap/vault-kek-v1-aBcDeF"
       },
       {
        "Action": "secretsmanager:GetSecretValue",
+       "Condition": {
+        "StringEquals": {
+         "secretsmanager:VersionId": "66666666666666666666666666666666"
+        }
+       },
        "Effect": "Allow",
        "Resource": "arn:aws:secretsmanager:us-east-1:111122223333:secret:agentcontext-pilot/internal/review-example/bootstrap/vault-receipt-aBcDeF"
       }
@@ -4373,6 +5329,14 @@
         ]
        ]
       },
+      "LinuxParameters": {
+       "Capabilities": {
+        "Drop": [
+         "ALL"
+        ]
+       },
+       "InitProcessEnabled": true
+      },
       "LogConfiguration": {
        "LogDriver": "awslogs",
        "Options": {
@@ -4384,11 +5348,11 @@
        }
       },
       "Name": "credential",
-      "ReadonlyRootFilesystem": false,
+      "ReadonlyRootFilesystem": true,
       "Secrets": [
        {
         "Name": "MONGODB_URI",
-        "ValueFrom": "arn:aws:secretsmanager:us-east-1:111122223333:secret:agentcontext-pilot/internal/review-example/bootstrap/credential-mongo-aBcDeF:::44444444444444444444444444444444"
+        "ValueFrom": "arn:aws:secretsmanager:us-east-1:111122223333:secret:agentcontext-pilot/internal/review-example/bootstrap/credential-mongo-aBcDeF::44444444444444444444444444444444"
        }
       ],
       "StopTimeout": 60,

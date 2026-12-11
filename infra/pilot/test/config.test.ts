@@ -27,6 +27,7 @@ test("unsafe config is rejected before constructing resources", () => {
     { mongo: { ...sample().mongo, identities: { ...sample().mongo.identities, credential: sample().mongo.identities.api } } },
     { provider: { ...sample().provider, activeKeyId: "missing" } },
     { provider: { ...sample().provider, keys: [sample().provider.keys[0], sample().provider.keys[0]] } },
+    { provider: { kind: "aws-secrets-manager", namespace: "internal", tenantHex: "11" } },
     { provider: { kind: "aws-secrets-manager", namespace: "internal", tenantHex: "11", keys: [] } }
   ];
   for (const patch of invalid) assert.throws(() => parsePilotConfig({ ...sample(), ...patch }));
@@ -43,7 +44,7 @@ test("bootstrap inventory covers each MongoDB identity, every configured vault k
     ...raw.provider, keys: [...raw.provider.keys, retained]
   } })).length, 7);
   assert.deepEqual(bootstrapReferences(parsePilotConfig({ ...raw, provider: {
-    kind: "aws-secrets-manager", namespace: "internal", tenantHex: "abcd"
+    kind: "aws-secrets-manager", namespace: "internal", tenantHex: Buffer.from(raw.mongo.organisationId).toString("hex")
   } })), Object.values(raw.mongo.identities));
 });
 

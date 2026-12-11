@@ -3,9 +3,9 @@ import { GetSecretValueCommand, SecretsManagerClient } from "@aws-sdk/client-sec
 export function pilotBootstrapKeyReader(region: string) {
   const client = new SecretsManagerClient({ region, maxAttempts: 2, ignoreConfiguredEndpointUrls: true });
   return {
-    async read({ arn, version }: { arn: string; version: string }) {
+    async read({ arn, version }: { arn: string; version: string }, signal?: AbortSignal) {
       const result = await client.send(new GetSecretValueCommand({ SecretId: arn, VersionId: version }), {
-        abortSignal: AbortSignal.timeout(5000)
+        abortSignal: AbortSignal.any([AbortSignal.timeout(5000), ...(signal ? [signal] : [])])
       });
       const bytes = result.SecretBinary;
       try {

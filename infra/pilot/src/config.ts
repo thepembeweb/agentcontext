@@ -143,6 +143,9 @@ function documentIssues(config: z.output<typeof schema>, ctx: z.RefinementCtx, n
     for (const key of provider.keys) addRef("provider.keys", key, `vault-${key.id}`);
     addRef("provider.receiptKey", provider.receiptKey, "vault-receipt");
   } else {
+    if (provider.tenantHex !== Buffer.from(mongo.organisationId, "utf8").toString("hex")) {
+      issue("provider.tenantHex", "Use the encoded pilot organisation ID");
+    }
     if (!supportsSecretManagerRegion(region)) issue("region", "The selected secret provider does not support this region");
     if (provider.kmsKeyArn && !regional(provider.kmsKeyArn, "kms")) {
       issue("provider.kmsKeyArn", "Use a key in the deployment account and region");

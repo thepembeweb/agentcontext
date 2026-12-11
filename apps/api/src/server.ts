@@ -63,13 +63,13 @@ export function buildServer(clock: Clock = new SystemClock(), options: { bootstr
   app.removeContentTypeParser("text/plain");
   app.addContentTypeParser("*", { parseAs: "string" }, (_request, body, done) => done(null, body));
   app.setErrorHandler((error, request, reply) => {
-    const status = error.statusCode !== undefined && error.statusCode >= 400 && error.statusCode < 500
-      ? error.statusCode : 500;
+    const statusCode = error instanceof Error && "statusCode" in error ? error.statusCode : undefined;
+    const status = typeof statusCode === "number" && statusCode >= 400 && statusCode < 500 ? statusCode : 500;
     const clientError = status !== 500;
     if (!clientError) console.error("Unexpected Fastify error", request.id, error);
     return reply.status(status).send(ApiError.parse({
       code: status === 413 ? "PAYLOAD_TOO_LARGE" : status === 415 ? "UNSUPPORTED_MEDIA_TYPE" : clientError ? "BAD_REQUEST" : "INTERNAL",
-      message: error.code === "FST_ERR_CTP_EMPTY_JSON_BODY"
+      message: error instanceof Error && "code" in error && error.code === "FST_ERR_CTP_EMPTY_JSON_BODY"
         ? "Request body must be valid JSON"
         : status === 413 ? "Request body is too large"
         : status === 415 ? "Content type must be application/json"

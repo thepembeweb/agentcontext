@@ -5,7 +5,7 @@ import { once } from "node:events";
 import { createServer, type Server } from "node:http";
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { MongoExecutionOutbox, MongoSuspensionRecovery, MongoInfrastructure, pilotMongoSettings, settings, verifyFoundation } from "@agentcontext/adapters-mongodb";
+import { MongoExecutionOutbox, MongoSuspensionRecovery, MongoInfrastructure, pilotMongoSettings, settings, verifyFoundation, verifyPilotMongoIsolation } from "@agentcontext/adapters-mongodb";
 import { queueSettings, SqsExecutionQueue } from "@agentcontext/adapters-sqs";
 import { openDurableExecution, type DurableExecutionDependencies } from "./durable-execution";
 import { ServiceSettings,consumeOne,publishOne,reconcileSuspensions,serve } from "./queue-services";
@@ -67,6 +67,9 @@ async function main() {
   process.on("SIGTERM",stop); process.on("SIGINT",stop);
   try {
     await verifyFoundation(runtime.db);
+    if (pilot && (role === "publisher" || role === "worker")) {
+      await verifyPilotMongoIsolation(runtime.db, role === "publisher" ? "publisher" : "execution");
+    }
     event("mongo_ready");
     const health = await queue.health();
     event("queue_ready",health);

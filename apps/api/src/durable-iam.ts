@@ -5,7 +5,7 @@ import { AuditService, AuthenticationError, AuthenticationService, Authorisation
   LoginThrottledError, PasswordPolicyError, PlatformConflictError, PlatformInvalidInputError, PlatformNotFoundError,
   PolicyAuthorisationService, ResourceGrantService, UserService, WorkspaceService } from "@agentcontext/application";
 import { clearThrottle, fingerprint, IamAuthentication, IamPlatform, IamState, loginThrottle, MongoAuditEvents, MongoConnectorMigrations,
-  MongoInfrastructure, MongoExecutionStore, MongoResourceGroups, PersistenceError, verifyFoundation, WriteBoundary, verifyGitHubAcceptanceDatabaseRoles,type Attribution, type MongoSettings } from "@agentcontext/adapters-mongodb";
+  MongoInfrastructure, MongoExecutionStore, MongoResourceGroups, PersistenceError, verifyFoundation, WriteBoundary, verifyGitHubAcceptanceDatabaseRoles, verifyPilotMongoIsolation,type Attribution, type MongoSettings } from "@agentcontext/adapters-mongodb";
 import type { AuditEvent } from "@agentcontext/domain";
 import type { Clock, IdGenerator, LoginThrottle, PasswordHasher, SourceDirectory } from "@agentcontext/ports";
 import { authenticationOperations, discloseResponse, governanceOperations, MAX_BODY_BYTES, operationError, readSessionCookie,
@@ -83,7 +83,7 @@ type Options = { organisationId: string; origin: string; clock?: Clock; ids?: Id
   knowledge?: ControlledKnowledgeOptions; execution?: DurableExecutionDependencies;
   composeAwsSetup?: (runtime: MongoInfrastructure, clock: Clock, ids: IdGenerator) => Promise<AwsSetupService<Attribution>>;
   trustLoopbackProxy?: boolean;
-  pilotIngress?: boolean;
+  pilotIngress?: { proxyCidr: string };
   tls?: import("node:https").ServerOptions;
   credentialBoundary?: "ordinary" | "session-issuer";
   githubAgent?: GitHubAgentOptions;
@@ -106,6 +106,7 @@ export async function openDurableIam(config: MongoSettings, options: Options) {
     ...(options.knowledge.canonicalGitHubSources && { canonicalGitHubSources: { ...options.knowledge.canonicalGitHubSources } }) };
   try {
     await verifyFoundation(runtime.db);
+    if (options.pilotIngress) await verifyPilotMongoIsolation(runtime.db, "api");
     const roleDigest = options.credentialBoundary && await verifyGitHubAcceptanceDatabaseRoles(runtime.db,[
       options.credentialBoundary === "ordinary" ? "github-acceptance-ordinary" : "github-acceptance-authentication"
     ]);
@@ -574,7 +575,7 @@ export async function openDurableIam(config: MongoSettings, options: Options) {
       }
     }
     const app = Fastify({ logger: false, bodyLimit: MAX_BODY_BYTES,genReqId: () => ids.next("request"),
-      trustProxy: options.pilotIngress ? 1 : options.trustLoopbackProxy ? "loopback" : false,
+      trustProxy: options.pilotIngress?.proxyCidr ?? (options.trustLoopbackProxy ? "loopback" : false),
       ...(options.tls && { https: options.tls }) });
     app.addHook("onClose",() => runtime.close());
     if (options.pilotIngress) {
@@ -585,7 +586,8 @@ export async function openDurableIam(config: MongoSettings, options: Options) {
       });
     }
     app.setErrorHandler((error,req,reply) => {
-      const status = error.statusCode === 413 ? 413 : error.statusCode === 415 ? 415 : error.statusCode === 400 ? 400 : 500;
+      const statusCode = error instanceof Error && "statusCode" in error ? error.statusCode : undefined;
+      const status = statusCode === 413 || statusCode === 415 || statusCode === 400 ? statusCode : 500;
       return reply.code(status).send(ApiError.parse({ code: status === 413 ? "PAYLOAD_TOO_LARGE" : status === 415 ? "UNSUPPORTED_MEDIA_TYPE" :
         status === 400 ? "BAD_REQUEST" : "INTERNAL",message: status === 500 ? "Unexpected server error" : "Invalid request",requestId: req.id }));
     });
