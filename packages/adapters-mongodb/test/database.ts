@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { MongoInfrastructure } from "../src/connection";
+import { atlassianBrowserFixtureMongoApp, atlassianBrowserFixtureMongoPort, MongoInfrastructure } from "../src/connection";
 import { applyMigrations } from "../src/migrations";
 import { openRepositories } from "../src";
 import { decode, type CollectionName } from "../src/schema";
@@ -8,7 +8,9 @@ import { actor,clock,destination,group,original,tenant,timestamp,workspace } fro
 const queueSuite = process.env.AGENTCONTEXT_MONGO_TEST === "m65-local-replica";
 const knowledgeSuite = process.env.AGENTCONTEXT_MONGO_SUITE === "m63";
 const secretSuite = process.env.AGENTCONTEXT_TEST_STACK === "m611a";
-const target = secretSuite ? { prefix: "ac_m611a_test_",replica: 27171,standalone: 27172 } : queueSuite ? { prefix: "ac_m65_test_",replica: 27165,standalone: 27166 } :
+const isolatedBrowser = secretSuite && process.env.AGENTCONTEXT_ATLASSIAN_BROWSER === "true" &&
+  process.env.AGENTCONTEXT_ATLASSIAN_ISOLATED_REPLICA === "true";
+const target = secretSuite ? { prefix: "ac_m611a_test_",replica: isolatedBrowser ? atlassianBrowserFixtureMongoPort : 27171,standalone: 27172 } : queueSuite ? { prefix: "ac_m65_test_",replica: 27165,standalone: 27166 } :
   knowledgeSuite ? { prefix: "ac_m63_test_",replica: 27361,standalone: 27362 } :
     { prefix: "ac_m61_test_",replica: 27161,standalone: 27162 };
 const { prefix } = target;
@@ -18,7 +20,7 @@ export function testSettings(database: string) {
   if ((queueSuite && knowledgeSuite) || (!queueSuite && process.env.AGENTCONTEXT_MONGO_TEST !== "local-replica") ||
     !database.startsWith(prefix) || !/^[a-f0-9]{32}$/u.test(database.slice(prefix.length)) ||
     (process.env.MONGODB_URI !== undefined && process.env.MONGODB_URI !== uri)) throw new Error("Unsafe integration target");
-  return { uri,database,environment: "test" as const,appName: "ac-m61-integration",retries: 8 };
+  return { uri,database,environment: "test" as const,appName: isolatedBrowser ? atlassianBrowserFixtureMongoApp : "ac-m61-integration",retries: 8 };
 }
 export const databaseName = () => prefix+randomUUID().replaceAll("-","");
 export function repositories(database: string,prefix: string) {

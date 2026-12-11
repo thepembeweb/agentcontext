@@ -96,6 +96,7 @@ it("admits one concurrent Scheduler occurrence after owner logout and recovers a
     const stored = await f.db.collection("exec_records").findOne({ executionId: id });
     const execution = ExecutionRecordDto.parse(stored?.value);
     expect(execution.background).toMatchObject({ principalId: grant.principalId,taskRunId: admitted.taskRunId });
+    expect(stored).not.toHaveProperty("foreground");
     expect(await f.db.collection("exec_starts").countDocuments()).toBe(1);
     expect(await f.db.collection("exec_content").findOne({ executionId: id,kind: "input" })).toMatchObject({
       value: { question: "Inspect checkout duration",taskInstructions: "Inspect checkout duration" } });
@@ -110,6 +111,9 @@ it("admits one concurrent Scheduler occurrence after owner logout and recovers a
       await expect(pilot.store.recoverEligibility(id)).rejects.toMatchObject({ code: "unavailable" });
     } finally { vi.unstubAllEnvs(); }
     const worker = await openDurableExecution(f.runtime,principal!,1,f.deps);
+    for (const delivery of ["queue","foreground"] as const)
+      await expect(worker.store.create(execution,undefined,undefined,delivery)).rejects.toMatchObject({ code: "invalid_input" });
+    expect(await f.db.collection("exec_outbox").countDocuments({ executionId: id })).toBe(1);
     expect(await worker.store.recoverEligibility(id)).toBe("complete");
     f.replaceConnector();
     expect(await worker.store.recoverEligibility(id)).toBe("terminal");

@@ -101,6 +101,19 @@ export class AgentContextApiClient {
     this.controller.abort();
   }
 
+  async listAtlassianSetups(id: string, after?: string, signal?: AbortSignal) {
+    const response = await this.client.listAtlassianSetups({ params: { id }, query: { after },
+      ...(signal && { fetchOptions: { signal } }) });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+
+  async operateAtlassianSetup(id: string, body: import("@agentcontext/contracts").AtlassianManagementCommand) {
+    const response = await this.client.operateAtlassianSetup({ params: { id }, body });
+    if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
+    return response.body.data;
+  }
+
   async listGitHubSetups(query: import("@agentcontext/contracts").GitHubManagementListQuery, signal?: AbortSignal) {
     const response = await this.client.listGitHubSetups({ query, fetchOptions: signal ? { signal } : {} });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
@@ -875,8 +888,8 @@ export class AgentContextApiClient {
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return ConnectorTestResponse.parse(response.body).data;
   }
-  async listSources(id: string) {
-    const response = await this.client.listSources({ params: { id } });
+  async listSources(id: string, signal?: AbortSignal) {
+    const response = await this.client.listSources({ params: { id }, ...(signal && { fetchOptions: { signal } }) });
     if (response.status !== 200) throw new AgentContextApiError(ApiError.parse(response.body));
     return KnowledgeSourcesResponse.parse(response.body).data;
   }

@@ -6,7 +6,7 @@ import { claimExecutionRecord, executionBudgetSnapshot, executionReplayLimit, tr
   LegalExecutionTransitions, maxExecutionLeaseMs, nextFencingToken, transitionExecutionRecord,
   type ExecutionFence, type ExecutionRecord, type ExecutionTerminalOutcome } from "@agentcontext/domain/execution";
 import type { ExecutionMutationResult } from "@agentcontext/ports/execution";
-import type { ModelJson, WorkspaceRole } from "@agentcontext/domain";
+import { isIndependentJiraTaskCreation, type ModelJson, type WorkspaceRole } from "@agentcontext/domain";
 import type { ApprovalSuspension } from "@agentcontext/domain";
 import { NativeApprovalInterruptDto, ApprovalSuspensionDto } from "@agentcontext/contracts";
 import { recoverExecution, suspendedApproval } from "./execution-recovery";
@@ -34,6 +34,18 @@ export function owns(row: ExecutionRow, fence: ExecutionFence, now: number) {
     lease.leaseId === fence.leaseId && lease.workerId === fence.workerId && lease.fencingToken === fence.fencingToken && Date.parse(lease.expiresAt) > now;
 }
 type Work<T> = (u: ExecutionUnit) => Promise<T>;
+
+async function stageExecutionResult(u: ExecutionUnit, value: ModelJson) {
+  const filter = { ...u.scope,kind: "result",epoch: u.row.epoch };
+  const result = decode("exec_content",{ ...filter,schemaVersion: 1,value });
+  const prior = await u.tx.collection("exec_content").findOne(filter);
+  if (prior) {
+    if (fingerprint(decode("exec_content",prior)) !== fingerprint(result)) fail("conflict");
+    return;
+  }
+  await u.tx.collection("exec_content").insertOne(result);
+  await u.trace({ kind: "result",stage: "staged",fence: u.row.epoch });
+}
 async function sequenced<T>(lane: Map<string,Promise<void>>,key: string,work: () => Promise<T>) {
   const result = (lane.get(key) ?? Promise.resolve()).then(work);
   const settled = result.then(() => {},() => {});
@@ -163,28 +175,33 @@ export class MongoExecutionStore {
       return result;
     });
   }
-  private async previous(tx: TransactionContext, key: string, input: ModelJson | undefined) {
+  private async previous(tx: TransactionContext, key: string, input: ModelJson | undefined, delivery: "queue" | "foreground") {
     const found = await tx.collection("exec_starts").findOne({ ...this.tenant(),principalId: this.actor.principalId,key: parse(id,key) });
     if (!found) return null;
     const receipt = decode("exec_starts",found), row = await this.row(tx,receipt.executionId);
     const proof = await this.authorized(tx,row,"observe");
     if (this.clock.now().getTime() >= proof.validUntil) fail("not_found");
-    return receipt.fingerprint === fingerprint([input !== undefined,input ?? null]) ? { existing: row.value } : "input_conflict" as const;
+    return Boolean(row.foreground) === (delivery === "foreground") && receipt.fingerprint === fingerprint([input !== undefined,input ?? null])
+      ? { existing: row.value } : "input_conflict" as const;
   }
-  findStart(key: string, input?: ModelJson) {
+  findStart(key: string, input?: ModelJson, delivery: "queue" | "foreground" = "queue") {
     const detached = structuredClone(input);
-    return this.runtime.transaction("execution-find-start",tx => this.previous(tx,key,detached));
+    return this.runtime.transaction("execution-find-start",tx => this.previous(tx,key,detached,delivery));
   }
-  async create(proposed: ExecutionRecord, key?: string, protectedInput?: ModelJson) {
+  async create(proposed: ExecutionRecord, key?: string, protectedInput?: ModelJson, delivery: "queue" | "foreground" = "queue") {
     const admission = this.captureAdmission(proposed,protectedInput);
-    if (admission.value.trigger || admission.value.background) fail("invalid_input");
-    return this.runtime.transaction("execution-admit",tx => this.insertAdmission(tx,admission,key));
+    const { value } = admission;
+    if (value.trigger || value.background) fail("invalid_input");
+    if (delivery === "foreground" && (value.compositionSnapshot.tools.length !== 1 ||
+        !isIndependentJiraTaskCreation(value.compositionSnapshot.tools[0]!.tool))) fail("invalid_input");
+    return this.runtime.transaction("execution-admit",tx => this.insertAdmission(tx,admission,delivery,key));
   }
   createForTask(tx: TransactionContext, proposed: ExecutionRecord, key: string, protectedInput: ModelJson) {
     const admission = this.captureAdmission(proposed,protectedInput);
     if (!admission.value.trigger || admission.value.background?.principalId !== this.actor.sessionId) fail("invalid_input");
-    return this.insertAdmission(tx,admission,key);
+    return this.insertAdmission(tx,admission,"queue",key);
   }
+
   private captureAdmission(proposed: ExecutionRecord, protectedInput?: ModelJson) {
     const value = parse(ExecutionRecordDto,proposed), scope = executionScope(value);
     const input = protectedInput === undefined ? undefined : decode("exec_content",{ ...scope,schemaVersion: 1,kind: "input",epoch: 0,value: structuredClone(protectedInput) });
@@ -193,20 +210,21 @@ export class MongoExecutionStore {
         value.startedAt || fingerprint(value.budget) !== fingerprint(executionBudgetSnapshot(value.effectiveLimits,[],0))) fail("invalid_input");
     return { value,scope,input };
   }
-  private async insertAdmission(tx: TransactionContext, admission: ReturnType<MongoExecutionStore["captureAdmission"]>, key?: string) {
+  private async insertAdmission(tx: TransactionContext, admission: ReturnType<MongoExecutionStore["captureAdmission"]>, delivery: "queue" | "foreground", key?: string) {
     const { value,scope,input } = admission, { principalId,sessionId } = this.actor;
     // The IAM/workspace fences serialize admission, including an absent admission receipt.
     const proof = await this.authority.check(tx,this.actor,value,"admit");
     if (key !== undefined) {
-      const existing = await this.previous(tx,key,input?.value);
+      const existing = await this.previous(tx,key,input?.value,delivery);
       if (existing) return existing;
     }
     if (await tx.collection("exec_records").findOne({ executionId: value.id })) return "duplicate" as const;
     const row: ExecutionRow = { ...scope,principalId,sessionId,schemaVersion: 1,value,eventHead: 0,traceHead: 0,epoch: 0,lease: null,claimed: false,
       deadlineMs: null,firstClaimMs: null,authorityRevision: proof.revision,authorityUntil: proof.validUntil,dependencyPin: proof.dependencyPin ?? null,authorityRole: proof.role,
-      logicalTools: 0,attempts: 0,retries: 0,modelCalls: 0,hasInput: input !== undefined,suspension: null,plannedResumes: 0 };
+      logicalTools: 0,attempts: 0,retries: 0,modelCalls: 0,hasInput: input !== undefined,suspension: null,plannedResumes: 0,
+      ...(delivery === "foreground" && { foreground: true }) };
     const u = unit(tx,row,this.clock.now().getTime());
-    await insertIntent(u,"admission");
+    if (!row.foreground) await insertIntent(u,"admission");
     await u.activity("queued");
     await u.trace({ kind: "execution",state: "queued",revision: 1,workerAttempt: 0 });
     await tx.collection("exec_records").insertOne(decode("exec_records",row));
@@ -242,7 +260,7 @@ export class MongoExecutionStore {
     for (const e of page.items) {
       const item = await this.withExecution(e.id,"observe",async u => {
         const { row,now,tx,scope } = u;
-        if (row.sessionId !== this.actor.sessionId) return null;
+        if (row.foreground || row.sessionId !== this.actor.sessionId) return null;
         const status = row.value.status;
         const state = row.value.completedAt ? "terminal" : row.value.cancellationRequestedAt ? "cancellation-pending" :
           row.deadlineMs !== null && now >= row.deadlineMs ? "deadline-elapsed" : status === "waiting-human" || status === "waiting-tool" ? status :
@@ -327,23 +345,72 @@ export class MongoExecutionStore {
   stageResult(fence: ExecutionFence, value: ModelJson) {
     fence = captureFence(fence);
     const detached = structuredClone(value);
-    return this.withExecution(fence.executionId,"work",async u => {
-      const filter = { ...u.scope,kind: "result",epoch: fence.fencingToken };
-      const row = decode("exec_content",{ ...filter,schemaVersion: 1,value: detached });
-      const prior = await u.tx.collection("exec_content").findOne(filter);
-      if (prior) {
-        if (fingerprint(decode("exec_content",prior)) !== fingerprint(row)) fail("conflict");
-        return;
-      }
-      await u.tx.collection("exec_content").insertOne(row);
-      await u.trace({ kind: "result",stage: "staged",fence: fence.fencingToken });
-    },fence);
+    return this.withExecution(fence.executionId,"work",u => stageExecutionResult(u,detached),fence);
   }
+
+  private requireForegroundJiraOwner(u: ExecutionUnit) {
+    if (!u.row.foreground || u.row.principalId !== this.actor.principalId || u.row.sessionId !== this.actor.sessionId) fail("not_found");
+  }
+
+  /** Abandon only an unissued proposal. Early closure requires ownership held by its foreground preparer. */
+  abandonForegroundJiraTask(executionId: string, preparation?: { fence?: ExecutionFence; admitted?: true }) {
+    const fence = preparation?.fence && captureFence(preparation.fence);
+    return this.withExecution(executionId,"result",async u => {
+      this.requireForegroundJiraOwner(u);
+      const { row,now,tx,scope } = u;
+      if (row.value.completedAt) return "settled" as const;
+      const deadline = row.deadlineMs ?? Date.parse(row.value.createdAt)+row.value.effectiveLimits.maxDurationMs;
+      const expired = now >= deadline || !!row.lease && now >= Date.parse(row.lease.expiresAt);
+      const owned = fence ? owns(row,fence,now) : preparation?.admitted && row.epoch === 0 && row.value.status === "queued";
+      if (!expired && !owned) return "open" as const;
+      if (await tx.collection("exec_attempts").findOne({ ...scope,issuedAt: { $ne: null } })) return "open" as const;
+      return this.settleForegroundJiraTask(u,"not-issued");
+    });
+  }
+
+  /** Called under the same authorized transaction that validated the durable Jira outcome. */
+  async settleForegroundJiraTask(u: ExecutionUnit, observed: "confirmed" | "rejected" | "operator-review-required" | "not-issued") {
+    this.requireForegroundJiraOwner(u);
+    const { row,tx,scope,now } = u, current = row.value;
+    if (current.completedAt) return "settled" as const;
+    if (nextFencingToken(current.revision) === null) fail("conflict");
+    const outcome: ExecutionTerminalOutcome = current.cancellationRequestedAt || observed === "not-issued" ? { status: "cancelled" } :
+      observed === "confirmed" ? { status: "succeeded",summary: "Jira Task confirmed" } :
+      observed === "rejected" ? { status: "failed",code: "TOOL_ACCESS_DENIED",message: "Jira rejected the Task" } :
+        { status: "failed",code: "TOOL_OUTCOME_UNKNOWN",message: "Jira Task requires operator review" };
+    if (!(LegalExecutionTransitions[current.status] as readonly string[]).includes(outcome.status)) fail("conflict");
+
+    // The provider attempt already committed. Stage the safe result and its terminal revision together.
+    if (outcome.status === "succeeded") await stageExecutionResult(u,{ status: "confirmed" });
+    else await closeRunningAttempts(u);
+    const timestamp = new Date(now).toISOString();
+    row.value = parse(ExecutionRecordDto,transitionExecutionRecord(current,outcome.status,timestamp,outcome));
+    row.lease = null;
+    row.claimed = false;
+    row.suspension = null;
+    delete row.recovery;
+    await u.activity(outcome.status);
+    await u.trace({ kind: "execution",state: outcome.status,workerAttempt: current.workerAttempts,revision: row.value.revision,fence: row.epoch });
+    await appendAudit(tx,{ id: "foreground-jira-settlement-"+fingerprint(scope),organisationId: scope.organisationId,
+      workspaceId: scope.workspaceId,actorId: row.principalId,requestId: current.correlationId,timestamp,
+      resourceId: scope.executionId,resourceType: "execution",action: "execution:recover",outcome: "success",
+      metadata: { correlationId: current.correlationId,executionStatus: outcome.status } });
+    return "settled" as const;
+  }
+
   acquireLease(executionId: string, workerId: string, durationMs: number, logicalId?: string, recoveryBudget?: number) {
+    return this.claimLease(executionId,workerId,durationMs,false,logicalId,recoveryBudget);
+  }
+  acquireForegroundLease(executionId: string, workerId: string, durationMs: number) {
+    return this.claimLease(executionId,workerId,durationMs,true);
+  }
+  private claimLease(executionId: string, workerId: string, durationMs: number, foreground: boolean, logicalId?: string, recoveryBudget?: number) {
     if (recoveryBudget !== undefined && (!Number.isSafeInteger(recoveryBudget) || recoveryBudget < 1 || recoveryBudget > 256)) fail("invalid_input");
     const leaseId = this.ids.next("execution-lease");
     return this.withExecution(executionId,"work",async ({ tx,scope,row,now,trace }) => {
-      if (logicalId !== undefined && (await currentIntent(tx,scope))?.logicalId !== logicalId) return { status: "obsolete" } as const;
+      if (Boolean(row.foreground) !== foreground || (logicalId !== undefined && (await currentIntent(tx,scope))?.logicalId !== logicalId)) {
+        return { status: "obsolete" } as const;
+      }
       if (!validDuration(durationMs) || !["queued","running"].includes(row.value.status) || row.value.cancellationRequestedAt ||
           row.deadlineMs !== null && now >= row.deadlineMs) return { status: "unavailable" } as const;
       if (row.lease && now < Date.parse(row.lease.expiresAt)) return { status: "busy" } as const;
@@ -447,7 +514,7 @@ export class MongoExecutionStore {
     if (eligibility !== "complete") return eligibility;
     return this.withExecution(executionId,"work",async u => {
       const { row,scope,tx,now } = u;
-      if (row.value.completedAt || row.value.cancellationRequestedAt || !["queued","running"].includes(row.value.status) ||
+      if (row.foreground || row.value.completedAt || row.value.cancellationRequestedAt || !["queued","running"].includes(row.value.status) ||
           row.lease && Date.parse(row.lease.expiresAt) > now || row.deadlineMs !== null && row.deadlineMs <= now) return "ineligible";
       if (await tx.collection("exec_models").findOne({ ...scope,settlement: null }) ||
           await tx.collection("exec_invocations").findOne({ ...scope,"value.status": { $in: ["running","outcome-unknown"] } })) return "unresolved";
@@ -469,7 +536,7 @@ export class MongoExecutionStore {
     return this.withExecution(executionId,"work",async u => {
       const r = u.row, e = r.value;
       if (e.revision !== expectedRevision) return { status: "stale" };
-      if (!["waiting-human","waiting-tool"].includes(e.status) || r.lease || e.cancellationRequestedAt) return { status: "invalid_transition" };
+      if (r.foreground || !["waiting-human","waiting-tool"].includes(e.status) || r.lease || e.cancellationRequestedAt) return { status: "invalid_transition" };
       if (r.deadlineMs === null || r.deadlineMs <= u.now) return { status: "deadline_elapsed" };
       if (e.status === "waiting-tool" && await u.tx.collection("exec_invocations").findOne({ ...u.scope,
         "value.status": { $in: ["pending","running","outcome-unknown"] } })) return { status: "invocation_unresolved" };

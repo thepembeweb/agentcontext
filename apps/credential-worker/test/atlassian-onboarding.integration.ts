@@ -1,4 +1,7 @@
 import { createHash } from "node:crypto";
+import { createServer, request } from "node:http";
+import { once } from "node:events";
+import { createAtlassianManagementHandler } from "../src/atlassian/management";
 import { expect, it, vi } from "vitest";
 import { applyMigrations, fingerprint, IamPlatform, IamState, migrationStatus, MongoAuditEvents, MongoExecutionPolicies, MongoExecutionStore, MongoExecutionTools, MongoGraphState, PersistenceError,
   verifyIndexes, type ExecutionAuthority } from "@agentcontext/adapters-mongodb";
@@ -21,7 +24,7 @@ import { executionFixture } from "../../../packages/adapters-mongodb/test/execut
 import { jiraReadEffects, jiraReadRegistrations } from "../../api/src/jira-read-tools";
 import { confluenceReadEffects, confluenceReadRegistrations } from "../../api/src/confluence-read-tools";
 import { atlassianConfluenceEvidence, type ConfluenceReadId } from "@agentcontext/contracts/confluence-reads";
-import { apiContract } from "@agentcontext/contracts";
+import { apiContract, type AtlassianManagementCommand } from "@agentcontext/contracts";
 import { durableKnowledge } from "../../api/src/durable-knowledge";
 import { credentialBinding, reference, versionReference } from "@agentcontext/credential-management";
 import { composeAtlassianOnboarding } from "../src/atlassian/onboarding";
@@ -54,7 +57,7 @@ const version = ({ id, setupRevision, accessRevision }: AtlassianSetupStatus) =>
 function response(url: URL, request: RequestInit) {
   if (url.href === "https://auth.atlassian.com/oauth/token") {
     expect(request.method).toBe("POST");
-    expect(JSON.parse(String(request.body))).toMatchObject({ code, client_secret: secret });
+    expect(JSON.parse(String(request.body))).toMatchObject({ code, client_secret: secret, redirect_uri: application.redirectUri });
     return token();
   }
   expect(url.origin).toBe("https://api.atlassian.com");
@@ -110,6 +113,125 @@ async function fixture() {
   return { f, attach, initialize, callback, independent, send, proof, testClock, advance: (ms: number) => { time += ms; } };
 }
 
+
+it.each(["jira", "confluence-spaces", "confluence-pages", "confluence-trees-v1"] as const)(
+  "M6.10f protected HTTP onboarding, exact selection and retirement for %s", async profile => {
+    const t = await fixture();
+    let serial = 0;
+    const origin = new URL(application.redirectUri);
+    await t.independent();
+    const { service } = await t.attach(t.f.runtime, t.f.runtime, {
+      operationalFixtures: true, currentApplication: () => ({ ...application, profiles: [profile], grantRegistryDatabase: t.f.database })
+    });
+    const server = createServer(createAtlassianManagementHandler({
+      workload: service, organisationId: t.f.actor.organisationId, fixtureAuthorizationCode: code, ids: { next: prefix => prefix + "-" + ++serial }
+    }));
+    try {
+      server.listen(0, "127.0.0.1");
+      await once(server, "listening");
+      const address = server.address();
+      if (address === null || typeof address === "string") throw new Error("Missing fixture HTTP listener");
+      const path = apiContract.listAtlassianSetups.path.replace(":id", t.f.actor.workspaceId);
+      function http(path: string, command?: AtlassianManagementCommand, headers: Record<string, string> = {}) {
+        return new Promise<{ status: number; body: string; location?: string }>((resolve, reject) => {
+          const outgoing = request({ hostname: "127.0.0.1", port: (address as { port: number }).port, path,
+            method: command ? "POST" : "GET", headers: { host: origin.host,
+              cookie: "agentcontext_session=" + t.proof.sessionToken, ...(command && {
+                "content-type": "application/json", origin: origin.origin, "x-csrf-token": t.proof.csrfToken
+              }), ...headers } }, incoming => {
+            incoming.setEncoding("utf8");
+            let body = "";
+            incoming.on("data", (chunk: string) => { body += chunk; });
+            incoming.on("error", reject);
+            incoming.on("end", () => resolve({ status: incoming.statusCode ?? 0, body,
+              ...(incoming.headers.location && { location: incoming.headers.location }) }));
+          });
+          outgoing.on("error", reject);
+          outgoing.end(command ? JSON.stringify(command) : undefined);
+        });
+      }
+
+      async function operation(input: AtlassianManagementCommand) {
+        const result = await http(path, input);
+        expect(result.status, result.body).toBe(200);
+        for (const protectedValue of [access, refresh, secret, code]) expect(result.body).not.toContain(protectedValue);
+        return apiContract.operateAtlassianSetup.responses[200].parse(JSON.parse(result.body)).data;
+      }
+
+      async function setup(input: AtlassianManagementCommand) {
+        const result = await operation(input);
+        if (result.kind !== "setup") throw new Error("Missing canonical setup status");
+        return result.setup;
+      }
+
+      const create = { operation: "create", operationId: "m610f-create", profile } as const;
+      expect((await http(path, create, { origin: "https://untrusted.example.test" })).status).toBe(403);
+      expect((await http(path, create, { "x-csrf-token": "z".repeat(43) })).status).toBe(403);
+      const created = await setup(create);
+      const begun = await operation({ operation: "begin", ...command(created, "m610f-consent") });
+      if (begun.kind !== "authorization") throw new Error("Missing authorization start");
+      const consent = new URL(begun.result.authorizationUrl!);
+      expect(consent.origin).toBe(origin.origin);
+      const providerPage = await http(consent.pathname + consent.search);
+      expect(providerPage.body).toContain("Atlassian fixture consent");
+      expect(providerPage.body).not.toContain(code);
+      const callback = await http(consent.pathname + consent.search + "&decision=allow");
+      expect(callback.status).toBe(303);
+      expect(callback.location).not.toContain(code);
+      const location = new URL(callback.location!);
+      const handle = new URLSearchParams(location.hash.split("?")[1]).get("handle");
+      expect(handle).toMatch(/^[A-Za-z0-9_-]{43}$/u);
+      const continuation = { operation: "continue-callback", handle: handle! } as const;
+      expect((await http(path.replace("/workspace/", "/foreign/"), continuation)).status).toBe(403);
+      const admitted = await setup(continuation);
+      expect((await http(path, continuation)).status).toBe(403);
+
+      const sites = await operation({ operation: "discover-sites", ...version(admitted) });
+      expect(sites).toMatchObject({ kind: "sites", result: { sites: [{ cloudId }, { cloudId: secondCloud }] } });
+      const account = await operation({ operation: "inspect-account", cloudId: secondCloud, ...version(admitted) });
+      expect(account).toEqual({ kind: "account", result: { cloudId: secondCloud, accountId } });
+      const selectSite = { operation: "select-site", ...command(admitted, "m610f-site"), cloudId: secondCloud } as const;
+      expect((await http(path, { ...selectSite, accountId: "wrong-account" })).status).toBe(403);
+      const selectedSite = await setup({ ...selectSite, accountId });
+      expect(selectedSite).toMatchObject({ cloudId: secondCloud, accountId, selection: null, verifiedAt: null });
+
+      const selection = profile === "jira" ? { product: "jira", projectIds: [project.id] } as const :
+        profile === "confluence-spaces" ? { product: "confluence", selection: { kind: "spaces", spaceIds: [space.id] } } as const :
+          { product: "confluence", selection: { kind: profile === "confluence-pages" ? "page" : "page-tree", spaceId: space.id, pageId: page.id } } as const;
+      const pageCandidate = profile === "confluence-pages" || profile === "confluence-trees-v1" ? { page: { spaceId: space.id, pageId: page.id } } : {};
+      const resources = await operation({ operation: "discover-resources", ...version(selectedSite), ...pageCandidate });
+      expect(resources).toMatchObject({ kind: "resources", result: { product: selection.product, complete: true } });
+      const selected = await setup({ operation: "select-resources", ...command(selectedSite, "m610f-select"),
+        selection: structuredClone(selection) as import("@agentcontext/contracts/atlassian-verification").AtlassianSelection });
+      expect((await http(path, { operation: "verify", ...command(selectedSite, "m610f-stale") })).status).toBe(409);
+      const verified = await setup({ operation: "verify", ...command(selected, "m610f-verify") });
+      expect(verified).toMatchObject({ progress: "verified_inactive", selection });
+      const changed = await setup({ operation: "select-site", ...command(verified, "m610f-change-site"), cloudId, accountId });
+      expect(changed).toMatchObject({ cloudId, selection: null, verifiedAt: null, progress: "resource_selection" });
+      expect(changed.accessRevision).toBeGreaterThan(verified.accessRevision);
+      const scoped = await setup({ operation: "select-resources", ...command(changed, "m610f-select-replacement"),
+        selection: structuredClone(selection) as import("@agentcontext/contracts/atlassian-verification").AtlassianSelection });
+      const reverified = await setup({ operation: "verify", ...command(scoped, "m610f-reverify") });
+      const active = await setup({ operation: "activate", ...command(reverified, "m610f-activate") });
+      expect(active.progress).toBe("operational");
+      const list = await http(path);
+      expect(apiContract.listAtlassianSetups.responses[200].parse(JSON.parse(list.body)).data.setups).toEqual([{ ...active, management: "available" }]);
+      expect((await http(path.replace("/workspace/", "/foreign/"))).status).toBe(404);
+      let retired = await setup({ operation: "retire", ...command(active, "m610f-retire") });
+      expect(retired).toMatchObject({ progress: "reauthorization_required", selection: null, verifiedAt: null });
+      for (let step = 0; step < 4 && retired.retirement === "due"; step++) {
+        retired = await setup({ operation: "recover-retirement", ...command(retired, "m610f-cleanup-" + step) });
+      }
+      expect(retired.retirement).toBe("scheduled");
+    } finally {
+      const closed = once(server, "close");
+      server.close();
+      await closed;
+      await service.drain();
+      await t.f.close();
+    }
+  }, 45_000
+);
 
 it("extends an accepted 011 registry and preserves its complete migration receipts", async () => {
   const f = await testDatabase();
@@ -2105,6 +2227,154 @@ async function admittedTask(t: TestFixture) {
   return { ...setup, request };
 }
 
+async function foregroundTaskFixture(t: TestFixture) {
+  const { binding, execution } = await jiraTaskProposalFixture(t, { creation: true });
+  const { organisationId, workspaceId } = t.f.actor;
+  const attach = () => t.attach(t.f.runtime, t.f.runtime, { operationalFixtures: true, jiraExecutionAuthority,
+    currentApplication: () => writeApplication(t.f.database) });
+  const { api, service } = await attach();
+  const reviewer = await service.authenticate(organisationId, workspaceId, { sessionToken: "r".repeat(43), csrfToken: "c".repeat(43) });
+  const setup = (await api.list({})).setups.find(row => row.id === binding.id)!;
+  const preparation = { operation: "prepare-jira-task" as const, ...command(setup, "foreground-proposal"),
+    request: { summary: "Foreground checkout task", description: "Review the exact checkout task." } };
+  const prepare = (signal?: AbortSignal) => api.jiraTask!(preparation, signal);
+  const record = (executionId: string) => t.f.db.collection("exec_records").findOne({ executionId, foreground: true });
+  const approve = async (executionId: string) => {
+    const pending = await api.jiraTask!({ operation: "request-jira-task-approval", executionId });
+    return reviewer.jiraTask!({ operation: "resolve-jira-task-approval", executionId,
+      resolution: { expectedRevision: pending.approval!.revision, decision: "approved", reason: "reviewed" } });
+  };
+  return { api, attach, setup, preparation, prepare, record, approve, queuedExecutionId: execution.id };
+}
+
+it.each(["before approval", "after approval", "after worker restart"] as const)(
+  "M6.10f-R01 closes foreground expiry %s without a provider dispatch", async phase => {
+    const t = await fixture();
+    try {
+      const { api, attach, prepare, preparation, record, approve, queuedExecutionId } = await foregroundTaskFixture(t);
+      const sender = vi.fn<AtlassianSender>(async () => taskCreated());
+      jiraTaskSender(t, { createTask: sender });
+      const { executionId } = await prepare();
+      const store = new MongoExecutionStore(t.f.runtime, t.f.actor, 1, jiraExecutionAuthority, t.testClock, { next: prefix => prefix + "-r01" });
+      expect(await store.acquireLease(executionId, "ordinary", 1000)).toEqual({ status: "obsolete" });
+      expect(await store.reconcileDelivery(executionId, 0, "ordinary-r01")).toBe("ineligible");
+      expect((await store.recoveryPage()).items.map(item => item.executionId)).toEqual([queuedExecutionId]);
+      const start = await t.f.db.collection("exec_starts").findOne({ executionId });
+      const input = await store.content(executionId, "input");
+      expect(input).not.toBeNull();
+      expect(await store.findStart(start!.key, input)).toBe("input_conflict");
+      expect(await store.findStart(start!.key, input, "foreground")).toMatchObject({ existing: { id: executionId } });
+      expect(await t.f.db.collection("exec_outbox").countDocuments({ executionId })).toBe(0);
+      if (phase === "after approval") await approve(executionId);
+      const running = phase === "after worker restart" ? (await attach()).api : api;
+      if (phase === "after worker restart") {
+        await expect(running.jiraTask!({ operation: "dispatch-jira-task", executionId })).rejects.toThrow();
+        expect(await record(executionId)).toMatchObject({ value: { status: "running" } });
+      }
+      t.advance(60_001);
+      if (phase === "after approval") {
+        await expect(running.jiraTask!({ operation: "inspect-jira-task", executionId })).resolves.toMatchObject({
+          executionSettlement: "settled", mayDispatch: false, outcome: null
+        });
+      } else await expect(running.jiraTask!({ operation: "inspect-jira-task", executionId })).rejects.toThrow();
+      expect(await record(executionId)).toMatchObject({ lease: null, value: { status: "cancelled" } });
+      await expect(running.jiraTask!(preparation)).rejects.toThrow();
+      await expect(running.jiraTask!({ operation: "dispatch-jira-task", executionId })).rejects.toThrow();
+      expect(await t.f.db.collection("exec_attempts").countDocuments({ executionId })).toBe(0);
+      expect(sender).toHaveBeenCalledTimes(0);
+    } finally { await t.f.close(); }
+  }, 55_000);
+
+it("M6.10f-R01 closes interrupted foreground preparation after durable admission", async () => {
+  const t = await fixture();
+  try {
+    const { prepare } = await foregroundTaskFixture(t);
+    const controller = new AbortController();
+    const sender = vi.fn<AtlassianSender>(async () => taskCreated());
+    jiraTaskSender(t, { createTask: sender, beforePermissions: async () => {
+      expect(await t.f.db.collection("exec_records").countDocuments({ foreground: true, "value.status": "running" })).toBe(1);
+      controller.abort();
+    } });
+    await expect(prepare(controller.signal)).rejects.toThrow();
+    expect(await t.f.db.collection("exec_records").findOne({ foreground: true })).toMatchObject({
+      lease: null, value: { status: "cancelled" }
+    });
+    expect(sender).toHaveBeenCalledTimes(0);
+  } finally { await t.f.close(); }
+}, 55_000);
+
+it.each([
+  ["confirmed with conflicting staged result", "confirmed", "succeeded"],
+  ["rejected with a revision conflict", "rejected", "failed"],
+  ["ambiguous after issue", "operator-review-required", "failed"]
+] as const)("M6.10f-R01 reconciles %s without replay after restart", async (_scenario, outcome, terminal) => {
+  const t = await fixture();
+  try {
+    const { api, attach, prepare, record, approve } = await foregroundTaskFixture(t);
+    const { executionId } = await prepare();
+    await approve(executionId);
+    const filter = { executionId, foreground: true };
+    const original = t.f.runtime.transaction.bind(t.f.runtime);
+    let originalRevision: number | undefined;
+    const guard = vi.spyOn(t.f.runtime, "transaction").mockImplementation(async (name, ...args) => {
+      const result = await original(name, ...args);
+      if (name === "execution-jira-task-custody" && outcome !== "operator-review-required") {
+        const row = (await record(executionId))!;
+        originalRevision = row.value.revision;
+        if (outcome === "confirmed") {
+          await t.f.db.collection("exec_content").insertOne({ organisationId: row.organisationId, workspaceId: row.workspaceId,
+            simulationGeneration: row.simulationGeneration, executionId, schemaVersion: 1, kind: "result", epoch: row.epoch,
+            value: { status: "fixture-conflict" } });
+        } else await t.f.db.collection("exec_records").updateOne(filter, { $set: { "value.revision": Number.MAX_SAFE_INTEGER } });
+      }
+      return result;
+    });
+    const sender = vi.fn<AtlassianSender>(async () => outcome === "confirmed" ? taskCreated() :
+      outcome === "rejected" ? Response.json({ errors: { summary: "Rejected by Jira" } }, { status: 400 }) :
+        new Response(null, { status: 503 }));
+    jiraTaskSender(t, { createTask: sender });
+    const dispatched = await api.jiraTask!({ operation: "dispatch-jira-task", executionId });
+    expect(dispatched).toMatchObject({ outcome: { status: outcome }, mayDispatch: false,
+      executionSettlement: outcome === "operator-review-required" ? "settled" : "recovery-required" });
+    guard.mockRestore();
+    if (outcome !== "operator-review-required") {
+      expect(await record(executionId)).toMatchObject({ value: { status: "running" } });
+      expect(originalRevision).toBeDefined();
+      if (outcome === "confirmed") await t.f.db.collection("exec_content").deleteOne({ executionId, kind: "result", "value.status": "fixture-conflict" });
+      else await t.f.db.collection("exec_records").updateOne(filter, { $set: { "value.revision": originalRevision } });
+    }
+    t.advance(60_001);
+    const restarted = (await attach()).api;
+    const read = { operation: "inspect-jira-task" as const, executionId };
+    for (const observed of await Promise.all([restarted.jiraTask!(read), restarted.jiraTask!(read)])) {
+      expect(observed).toMatchObject({ outcome: { status: outcome }, executionSettlement: "settled", mayDispatch: false });
+    }
+    const closed = await record(executionId);
+    expect(closed).toMatchObject({ lease: null, value: { status: terminal } });
+    await expect(restarted.jiraTask!({ operation: "dispatch-jira-task", executionId })).resolves.toMatchObject({ outcome: { status: outcome } });
+    expect((await record(executionId))?.value.revision).toBe(closed?.value.revision);
+    expect(await t.f.db.collection("exec_attempts").countDocuments({ executionId })).toBe(1);
+    expect(await t.f.db.collection("exec_evidence").countDocuments({ executionId })).toBe(outcome === "confirmed" ? 1 : 0);
+    expect(sender).toHaveBeenCalledTimes(1);
+  } finally { vi.restoreAllMocks(); await t.f.close(); }
+}, 75_000);
+
+it("M6.10f-R01 denies foreground reconciliation and dispatch after connector retirement", async () => {
+  const t = await fixture();
+  try {
+    const { api, setup, prepare, approve } = await foregroundTaskFixture(t);
+    const { executionId } = await prepare();
+    await approve(executionId);
+    const sender = vi.fn<AtlassianSender>(async () => taskCreated());
+    jiraTaskSender(t, { createTask: sender });
+    const current = (await api.list({})).setups.find(row => row.id === setup.id)!;
+    await api.retire(command(current, "r01-retire"));
+    await expect(api.jiraTask!({ operation: "inspect-jira-task", executionId })).rejects.toThrow();
+    await expect(api.jiraTask!({ operation: "dispatch-jira-task", executionId })).rejects.toThrow();
+    expect(sender).toHaveBeenCalledTimes(0);
+  } finally { await t.f.close(); }
+}, 55_000);
+
 it("issues one exact deterministic Jira Task and durably settles it before returning", async () => {
   const t = await fixture();
   const entered = deferred<void>(), release = deferred<void>();
@@ -2874,6 +3144,8 @@ it("M6.10e-R01 advances beyond the first bounded Confluence batch across lost ac
     expect(second.snapshots).toHaveLength(2);
     expect(second.source.currentSnapshotIds).toEqual([...first.snapshots,...second.snapshots].map(row => row.id));
     expect(second.job).toMatchObject({ status: "queued",snapshotIds: second.source.currentSnapshotIds });
+    const history = apiContract.listSourceSnapshots.responses[200].parse((await host.call("listSourceSnapshots",p)).body).data;
+    expect(history.map(item => item.id)).toEqual(second.source.currentSnapshotIds);
     expect(await t.f.db.collection("source_bindings").findOne({ id: source.id })).not.toHaveProperty("confluenceCheckpoint");
 
     const replayFirst = await sync(), replayLast = await sync();

@@ -128,6 +128,10 @@ M6.10-AC records deterministic parent acceptance of M6.10d and M6.10e at main `7
 
 The predecessor evidence supports commencement of deterministic M6.10f management UI and integration preparation under the existing dependency row. Protected deployment and actual Atlassian operations require separate authorization and evidence. M6.10e-003 upstream permission freshness, M6.9e-P02-001–003, actual Atlassian and selected-secret-provider compatibility, physical isolation and applicable M6.11B.2, M6.12 and M7 gates remain open. The existing [M7 pilot sequencing exception](#owner-approved-sequencing-amendment-2026-12-09) governs separately authorized isolation work before full M6 acceptance. [Integrated close-out](../docs/milestone-6/m6.10-live-atlassian-connectors.md#deterministic-predecessor-close-out)
 
+### M6.10f management implementation
+
+The candidate records the workspace overview, protected deterministic onboarding, exact resource selection, lifecycle controls and handoffs to existing Knowledge and governance surfaces. Integrated browser acceptance and a dedicated protected Independent Jira Task browser workflow remain open. [M6.10f architecture and acceptance](../docs/milestone-6/m6.10f-atlassian-management-ui-and-integrated-acceptance.md)
+
 ### Durable connector mode migration conformance
 
 M6.1 must condition the workspace mode update on the reviewed source mode and exact dependency revisions. Commit connector and share activation, binding and group replacements, mode, audit and terminal receipt atomically. Persist attempt attribution to the initiating organisation, workspace, principal and authenticated session. After an ambiguous acknowledgement or restart, recovering the same attempt must return its durable outcome idempotently. Failure must roll back safely or enter an explicit paused recovery state that prevents mixed-mode operational access.

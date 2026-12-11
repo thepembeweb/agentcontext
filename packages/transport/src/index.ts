@@ -52,6 +52,12 @@ export type { ActorAuthentication } from "./validation";
 
 export type Operation = keyof typeof apiContract;
 export const MAX_BODY_BYTES = 1024 * 1024;
+
+const protectedAtlassianUnavailable: Handler = request => Promise.resolve({
+  status: 503,
+  body: ApiError.parse({ code: "INTERNAL", message: "The protected Atlassian management workload is unavailable in this environment",
+    requestId: request.requestId })
+});
 export interface TransportRequest {
   params: unknown;
   query: unknown;
@@ -197,6 +203,8 @@ export async function executeOperation(operation: Operation, request: TransportR
       ...awsOperations(deps),
       ...awsSetupOperations(deps.awsSetupContext),
       ...githubManagementOperations(deps.githubManagementContext),
+      listAtlassianSetups: protectedAtlassianUnavailable,
+      operateAtlassianSetup: protectedAtlassianUnavailable,
       ...connectorGovernanceOperations(deps),
       ...connectorManagementOperations(deps),
       ...ingestionOperations(deps.ingestion, deps.authentication, deps.runIngestion),
