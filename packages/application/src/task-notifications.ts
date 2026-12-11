@@ -22,12 +22,22 @@ const pageOf = <T extends { id: string }>(items: T[], after?: string) => {
   return { items: items.slice(cursor + 1, next), next: items.length > next ? items[next - 1]!.id : null };
 };
 
+export function pendingTaskNotification(n: NotificationIntent): NotificationProgress {
+  return { revision: 0, readAt: null, retryAfterElapsed: null, delivery: {
+    id: "delivery-" + n.id, notificationId: n.id, status: "pending", attempts: 0, nextAttemptAt: null,
+    lastAttemptAt: null, reference: null, reason: null, history: [{ at: n.createdAt, status: "pending", reason: null }]
+  } };
+}
+
 export class TaskNotifications {
   private processing = false;
   private lastBatchId: string | undefined;
   private readonly revoked = new Set<string>();
   private authorityRevision = 0;
-  constructor(private readonly d: { repo: TaskNotificationRepository; tasks: TriggerRepository; auth: TriggerAuthority; executions: ExecutionService;
+  constructor(private readonly d: { repo: TaskNotificationRepository; tasks: TriggerRepository; auth: Pick<TriggerAuthority,"access"|"interactionAccess"> & Partial<Pick<TriggerAuthority,"prepare">>; executions?: ExecutionService;
+    authorize?: (intent: NotificationIntent, current: Current) => Promise<Current>;
+    expiresAfterMs?: number;
+    atomicDelivery?: boolean;
     audit: AuditService; generation: number; current: Current; now: () => number; elapsed: () => number; nextId: () => string; wake: () => void;
     authorityContinuous(intent: NotificationIntent, pin: TriggerVersion): boolean }) {}
 
@@ -98,6 +108,8 @@ export class TaskNotifications {
     const destination = this.configurationGuard(actor, n.workspaceId, config);
     const policy = config.notificationPolicy;
     if (policy.kind === "none" || JSON.stringify(policy.destination) !== JSON.stringify(n.destination)) throw unavailable();
+    if (this.d.authorize) return this.d.authorize(n,() => session() && destination());
+    if (!this.d.auth.prepare || !this.d.executions) throw unavailable();
     const proof = await this.d.auth.prepare(actor, n.workspaceId, pin.input, pin.version);
     if (JSON.stringify(proof.version) !== JSON.stringify(pin)) throw unavailable();
     const read = await this.d.executions.resultDisclosure(actor, n.workspaceId, n.executionId, "investigation", session);
@@ -105,10 +117,7 @@ export class TaskNotifications {
   }
 
   private progress(n: NotificationIntent): NotificationProgress {
-    return this.d.repo.get(n.id) ?? { revision: 0, readAt: null, retryAfterElapsed: null, delivery: {
-      id: "delivery-" + n.id, notificationId: n.id, status: "pending", attempts: 0, nextAttemptAt: null,
-      lastAttemptAt: null, reference: null, reason: null, history: [{ at: n.createdAt, status: "pending", reason: null }]
-    } };
+    return this.d.repo.get(n.id) ?? pendingTaskNotification(n);
   }
 
   private event(scope: Scope, action: AuditInput["action"], id: string, requestId = id,
@@ -148,6 +157,11 @@ export class TaskNotifications {
     if (policy.kind === "none") throw unavailable();
     const at = this.d.now(), now = iso(at);
     const revision = this.authorityRevision;
+    if (this.d.expiresAfterMs !== undefined && at >= Date.parse(n.createdAt) + this.d.expiresAfterMs) {
+      await this.save(n,this.status(progress,"failed",now,{ reason: "DELIVERY_EXPIRED" }),"notification:failure",this.d.current,
+        { outcome: "failure" });
+      return;
+    }
     const blocked = async () => {
       if (!this.d.current()) return;
       const reason = this.denial(n, source.pin);
@@ -185,7 +199,8 @@ export class TaskNotifications {
       reference = n.destination.kind === "collection" ? n.id : this.d.repo.stagedMessage(n.destination.conversationId, n.id)?.id ??
         await this.d.repo.insertMessage({ id: "message-" + n.id, kind: "task_notification", conversationId: n.destination.conversationId,
           notificationId: n.id, createdAt: now }, guard);
-    } catch {
+    } catch (error) {
+      if (this.d.atomicDelivery) throw error;
       if (!guard()) { await blocked(); return; }
       const exhausted = progress.delivery.attempts >= taskMonitoringLimits.attempts;
       // A recoverable insert may already exist. The adapter can return its stable receipt even on the last attempt.
@@ -203,25 +218,30 @@ export class TaskNotifications {
     await this.save(n, this.status(progress, "delivered", now, { reference }), "notification:deliver", guard);
   }
 
-  async tick(): Promise<number | null> {
+  async tick(notificationId?: string): Promise<number | null> {
     if (this.processing || !this.d.current()) return null;
     this.processing = true;
     try {
-      const intents = this.intents();
+      const intents = this.intents().filter(intent => notificationId === undefined || intent.id === notificationId);
       const start = intents.findIndex(n => n.id === this.lastBatchId) + 1;
       let next = Infinity, processed = 0;
       for (let offset = 0; offset < intents.length && this.d.current(); offset++) {
         const n = intents[(start + offset) % intents.length]!;
         const progress = this.progress(n);
         if (final(progress.delivery.status)) { this.revoked.delete(n.id); continue; }
-        const remaining = progress.delivery.status === "deferred" && progress.delivery.nextAttemptAt ? Date.parse(progress.delivery.nextAttemptAt) - this.d.now() :
+        const expired = this.d.expiresAfterMs !== undefined && this.d.now() >= Date.parse(n.createdAt) + this.d.expiresAfterMs;
+        const remaining = expired ? 0 : progress.delivery.status === "deferred" && progress.delivery.nextAttemptAt ? Date.parse(progress.delivery.nextAttemptAt) - this.d.now() :
           progress.delivery.status === "retry_scheduled" ? (progress.retryAfterElapsed ?? 0) - this.d.elapsed() : 0;
         if (remaining > 0 && !this.denial(n, this.source(n).pin)) { next = Math.min(next, remaining); continue; }
         if (processed >= taskMonitoringLimits.batch) { next = Math.min(next, 25); break; }
         processed++;
         this.lastBatchId = n.id;
         try { await this.deliver(n, progress); }
-        catch { next = Math.min(next, taskMonitoringLimits.retryMs); continue; }
+        catch (error) {
+          if (this.d.atomicDelivery) throw error;
+          next = Math.min(next, taskMonitoringLimits.retryMs);
+          continue;
+        }
         const after = this.progress(n);
         if (!final(after.delivery.status)) next = Math.min(next, Math.max(25, after.delivery.status === "deferred" && after.delivery.nextAttemptAt ?
           Date.parse(after.delivery.nextAttemptAt) - this.d.now() : (after.retryAfterElapsed ?? 0) - this.d.elapsed()));

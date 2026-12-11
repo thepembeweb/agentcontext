@@ -46,6 +46,8 @@ import { RequestError } from "./validation";
 export * from "./cookies";
 export { authenticationOperations, workspaceOperations, governanceOperations, RequestError };
 export { knowledgeOperations, publicationOperations, retrievalOperations, sourceOperations, ingestionOperations, refineryOperations, evaluationOperations };
+export { artifactHandlers } from "./operations/artifacts";
+export { notificationOperations } from "./operations/agent-tasks";
 export type { ActorAuthentication } from "./validation";
 
 export type Operation = keyof typeof apiContract;

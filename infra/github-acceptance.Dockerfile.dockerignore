@@ -27,3 +27,6 @@
 **/*.pem
 **/*.key
 **/*.test.ts
+**/test
+**/tests
+**/*.integration.ts

@@ -5,18 +5,25 @@ import { AuditService, AuthenticationError, AuthenticationService, Authorisation
   LoginThrottledError, PasswordPolicyError, PlatformConflictError, PlatformInvalidInputError, PlatformNotFoundError,
   PolicyAuthorisationService, ResourceGrantService, UserService, WorkspaceService } from "@agentcontext/application";
 import { clearThrottle, fingerprint, IamAuthentication, IamPlatform, IamState, loginThrottle, MongoAuditEvents, MongoConnectorMigrations,
-  MongoInfrastructure, MongoResourceGroups, PersistenceError, verifyFoundation, WriteBoundary, verifyGitHubAcceptanceDatabaseRoles,type Attribution, type MongoSettings } from "@agentcontext/adapters-mongodb";
+  MongoInfrastructure, MongoExecutionStore, MongoResourceGroups, PersistenceError, verifyFoundation, WriteBoundary, verifyGitHubAcceptanceDatabaseRoles,type Attribution, type MongoSettings } from "@agentcontext/adapters-mongodb";
 import type { AuditEvent } from "@agentcontext/domain";
 import type { Clock, IdGenerator, LoginThrottle, PasswordHasher, SourceDirectory } from "@agentcontext/ports";
 import { authenticationOperations, discloseResponse, governanceOperations, MAX_BODY_BYTES, operationError, readSessionCookie,
-  RequestError, responseCookies, validateResponse, workspaceOperations, type Handler, type Operation, type TransportRequest,
+  artifactHandlers, notificationOperations, RequestError, responseCookies, validateResponse, workspaceOperations, type Handler, type Operation, type TransportRequest,
   type TransportResponse, awsSetupOperations, type AwsSetupService } from "@agentcontext/transport";
 import { CryptoSessionTokenProvider, ScryptPasswordHasher } from "./security";
 import { durableAuthority } from "./durable-authority";
 import { currentIam } from "./current-iam";
 import { registerBusinessRoutes } from "./routes";
 import { durableKnowledge, type ControlledKnowledgeOptions } from "./durable-knowledge";
-import { openDurableExecution,type DurableExecutionDependencies } from "./durable-execution";
+import { durableTaskAdmission } from "./task-background-admission";
+import { grantTaskBackground, reviewTaskBackground, revokeTaskBackground } from "./task-background-authority";
+import { ZodError } from "zod";
+import { backgroundTaskRequest,isBackgroundTaskOperation } from "./task-background-views";
+import { openBackgroundArtifacts } from "./task-background-artifacts";
+import { openBackgroundNotifications } from "./task-background-delivery";
+import { registerTaskWebhook } from "./task-background-http";
+import { executionAuthority,openDurableExecution,type DurableExecutionDependencies } from "./durable-execution";
 import { listGitHubAcceptanceRuns,openGitHubAcceptanceGraph,type GitHubAgentOptions } from "./github-acceptance-graph";
 import { controlledGitHubProfiles,githubProfileOperation } from "./github-acceptance-profiles";
 import { isGitHubRepositoryInvestigation } from "@agentcontext/contracts/github-reads";
@@ -133,7 +140,8 @@ export async function openDurableIam(config: MongoSettings, options: Options) {
       },knowledgeOptions);
     }
     const githubRunReads = new Set<Operation>(["getRepositoryInvestigation","readRunEvents","readExecutionTrace","getRunQuestion","cancelAgentRun"]);
-    function runSummary(record: ExecutionRecord,kind: "repositoryQuestion" | "jiraTask") {
+    const taskRunReads = new Set<Operation>(["getInvestigationResult","readRunEvents","getRunQuestion"]);
+    function runSummary(record: ExecutionRecord,kind: "repositoryQuestion" | "jiraTask" | "investigation") {
       const { id,agentProfileId,simulationGeneration,status,revision,createdAt,startedAt,completedAt,cancellationRequestedAt,workerAttempts,budget } = record;
       return { id,agentProfileId,simulationGeneration,status,revision,createdAt,startedAt,completedAt,cancellationRequestedAt,workerAttempts,budget,
         kind,profileVersion: record.compositionSnapshot.agentProfileVersion,
@@ -164,6 +172,160 @@ export async function openDurableIam(config: MongoSettings, options: Options) {
       let initial: number | undefined, logicalError: unknown;
       try {
         const workspace = request.params && typeof request.params === "object" && "id" in request.params ? request.params.id : null;
+        const execution = options.execution;
+        if (execution?.background && config.environment !== "production" && !options.credentialBoundary && isBackgroundTaskOperation(operation)) {
+          const write = apiContract[operation].method !== "GET";
+          if (write && !request.trustedOrigin) throw new CsrfError();
+          if (write && request.contentType?.split(";")[0]?.trim().toLowerCase() !== "application/json")
+            throw new RequestError(415,"UNSUPPORTED_MEDIA_TYPE","Content type must be application/json");
+          if (typeof workspace !== "string") throw new PlatformInvalidInputError("Invalid workspace");
+          const outcome = await runtime.transaction("task-owner-request",async tx => {
+            const state = new IamState(tx,org);
+            const { authentication } = services(state,clock,ids,hasher,dummy,throttle,failures,false,observeSessionActivity);
+            const session = await (write ? authentication.mutationSession(request.sessionToken ?? "",request.csrfToken ?? "") :
+              authentication.observationSession(request.sessionToken ?? "")).catch(error => {
+                if (domainError(error)) logicalError = error;
+                throw error;
+              });
+            const mode = await state.one("workspace_modes",{ workspaceId: workspace,status: "active" });
+            if (!mode || !session.current()) throw new PlatformNotFoundError("Task unavailable");
+            const actor = { organisationId: org,workspaceId: workspace,principalId: session.user.id,sessionId: session.sessionId };
+            const result = await backgroundTaskRequest(runtime,tx,{ organisationId: org,workspaceId: workspace,ownerId: actor.principalId,
+              generation: mode.generation },actor,execution,operation,request).catch(error => {
+                if (domainError(error)) logicalError = error;
+                else if (error instanceof ZodError || error instanceof SyntaxError) logicalError = new PlatformInvalidInputError("Invalid task request");
+                throw error;
+              });
+            if (!session.current()) throw new AuthenticationError();
+            return validateResponse(operation,result);
+          });
+          return outcome;
+        }
+        if (execution?.background && execution.taskArtifactStorage && config.environment !== "production" && !options.credentialBoundary &&
+          ["listArtifacts","captureArtifact","inspectArtifact","listArtifactVersions","readArtifactVersion","exportArtifactVersion","archiveArtifact"].includes(operation)) {
+          const storage = execution.taskArtifactStorage;
+          const handlers = artifactHandlers(async (input,write) => {
+            if (typeof workspace !== "string") throw new PlatformInvalidInputError("Invalid workspace");
+            if (write && !input.trustedOrigin) throw new CsrfError();
+            const { actor,session,generation } = await runtime.transaction("task-artifact-requester",async tx => {
+              const state = new IamState(tx,org);
+              const { authentication } = services(state,clock,ids,hasher,dummy,throttle,failures,false,observeSessionActivity);
+              const session = await (write ? authentication.mutationSession(input.sessionToken ?? "",input.csrfToken ?? "") :
+                authentication.observationSession(input.sessionToken ?? "")).catch(error => {
+                  if (domainError(error)) logicalError = error;
+                  throw error;
+                });
+              const mode = await state.one("workspace_modes",{ workspaceId: workspace,status: "active" });
+              if (!mode) throw new PlatformNotFoundError("Artifact workspace unavailable");
+              return { actor: { organisationId: org,workspaceId: workspace,principalId: session.user.id,sessionId: session.sessionId,
+                requestId: input.requestId },session,generation: mode.generation };
+            });
+            const artifacts = await openBackgroundArtifacts(runtime,{ organisationId: org,workspaceId: workspace,ownerId: actor.principalId,
+              generation },actor,execution,storage);
+            return { artifacts,actor,current: session.current };
+          });
+          const handler = handlers[operation as keyof typeof handlers];
+          if (request.body !== undefined && request.contentType?.split(";")[0]?.trim().toLowerCase() !== "application/json")
+            throw new RequestError(415,"UNSUPPORTED_MEDIA_TYPE","Content type must be application/json");
+          return validateResponse(operation,discloseResponse(await handler(request),request.requestId));
+        }
+        if (execution?.background && config.environment !== "production" && !options.credentialBoundary &&
+          ["listTaskNotifications","getTaskNotification","markTaskNotificationRead","getInteractionDestination","createNotificationConversation",
+            "listConversationNotifications","deleteNotificationConversation"].includes(operation)) {
+          const notificationResponse = await runtime.transaction("task-notification-request",async tx => {
+            const handlers = notificationOperations(async (input,write) => {
+              if (typeof workspace !== "string") throw new PlatformInvalidInputError("Invalid workspace");
+              const state = new IamState(tx,org);
+              const { authentication } = services(state,clock,ids,hasher,dummy,throttle,failures,false,observeSessionActivity);
+              if (write && !input.trustedOrigin) throw new CsrfError();
+              const session = await (write ? authentication.mutationSession(input.sessionToken ?? "",input.csrfToken ?? "") :
+                authentication.observationSession(input.sessionToken ?? "")).catch(error => {
+                  if (domainError(error)) logicalError = error;
+                  throw error;
+                });
+              const mode = await state.one("workspace_modes",{ workspaceId: workspace,status: "active" });
+              if (!mode) throw new PlatformNotFoundError("Task notification unavailable");
+              const actor = { organisationId: org,workspaceId: workspace,principalId: session.user.id,sessionId: session.sessionId };
+              const notifications = await openBackgroundNotifications(tx,{ organisationId: org,workspaceId: workspace,
+                ownerId: actor.principalId,generation: mode.generation },execution,actor);
+              return { notifications, actor: { ...actor,requestId: input.requestId },current: session.current };
+            });
+            const handler = (handlers as Partial<Record<Operation,Handler>>)[operation];
+            if (!handler) return null;
+            if (request.body !== undefined && request.contentType?.split(";")[0]?.trim().toLowerCase() !== "application/json")
+              throw new RequestError(415,"UNSUPPORTED_MEDIA_TYPE","Content type must be application/json");
+            const response = await handler(request).catch(error => {
+              if (domainError(error)) logicalError = error;
+              throw error;
+            });
+            return validateResponse(operation,discloseResponse(response,request.requestId));
+          });
+          if (notificationResponse) return notificationResponse;
+        }
+        if (operation === "reviewTaskBackground" || operation === "confirmTaskBackground" || operation === "revokeTaskBackground") {
+          const execution = options.execution;
+          if (!execution?.background || config.environment === "production" || options.credentialBoundary)
+            return operationError(operation,request.requestId,new PlatformNotFoundError("Background task authority unavailable"));
+          if (!request.trustedOrigin) return operationError(operation,request.requestId,new CsrfError());
+          if (request.contentType?.split(";")[0]?.trim().toLowerCase() !== "application/json")
+            return operationError(operation,request.requestId,new RequestError(415,"UNSUPPORTED_MEDIA_TYPE","Content type must be application/json"));
+          const route = apiContract[operation], params = route.pathParams.safeParse(request.params);
+          const input = route.body.safeParse(JSON.parse(request.body ?? "null"));
+          if (!params.success || !input.success)
+            return operationError(operation,request.requestId,new PlatformInvalidInputError("Invalid task consent request"));
+          const { id: workspaceId,taskId } = params.data;
+          try {
+            const data = await runtime.transaction("task-consent-request",async tx => {
+              const state = new IamState(tx,org);
+              const { authentication } = services(state,clock,ids,hasher,dummy,throttle,failures,false,observeSessionActivity);
+              const { user,sessionId } = await authentication.mutationSession(request.sessionToken ?? "",request.csrfToken ?? "").catch(error => {
+                if (domainError(error)) logicalError = error;
+                throw error;
+              });
+              const actor = { organisationId: org,workspaceId,principalId: user.id,sessionId };
+              if (operation === "reviewTaskBackground") return reviewTaskBackground(tx,actor,taskId,input.data,execution);
+              if (operation === "confirmTaskBackground") return grantTaskBackground(tx,actor,taskId,input.data,execution);
+              await revokeTaskBackground(tx,actor,taskId,input.data,execution);
+              return { revoked: true };
+            });
+            return validateResponse(operation,{ status: 200,body: { data } });
+          } catch (error) {
+            if (error instanceof PersistenceError && error.code === "not_found")
+              return operationError(operation,request.requestId,new PlatformNotFoundError("Background task authority unavailable"));
+            throw error;
+          }
+        }
+        if (execution?.background && config.environment !== "production" && !options.credentialBoundary && taskRunReads.has(operation)) {
+          const { id: workspaceId,executionId } = apiContract.getInvestigationResult.pathParams.parse(request.params);
+          const selected = await runtime.transaction("task-run-reader",async tx => {
+            const state = new IamState(tx,org);
+            const { authentication } = services(state,clock,ids,hasher,dummy,throttle,failures,false,observeSessionActivity);
+            const { user,sessionId } = await authentication.observationSession(request.sessionToken ?? "").catch(error => {
+              if (domainError(error)) logicalError = error;
+              throw error;
+            });
+            const mode = await state.one("workspace_modes",{ workspaceId,status: "active" });
+            const row = mode && await state.one("exec_records",{ workspaceId,executionId,simulationGeneration: mode.generation,principalId: user.id });
+            return mode && row?.value.background && { actor: { organisationId: org,workspaceId,principalId: user.id,sessionId },
+              generation: mode.generation };
+          });
+          if (selected) {
+            const { actor,generation } = selected;
+            const store = new MongoExecutionStore(runtime,actor,generation,executionAuthority(execution),clock,ids,signal);
+            if (operation === "readRunEvents") {
+              const query = apiContract.readRunEvents.query.parse(request.query ?? {});
+              const after = query.after === undefined ? 0 : cursorSequence(query.after,executionId,generation);
+              if (after === null) throw new PlatformInvalidInputError("Invalid execution cursor");
+              const observed = await store.observe(executionId,after,true);
+              if (!observed.page) throw new PlatformConflictError("Execution cursor unavailable. Reload the execution.");
+              return validateResponse(operation,{ status: 200,body: { data: { run: runSummary(observed.record,"investigation"),...observed.page } } });
+            }
+            const data = await store.content(executionId,operation === "getRunQuestion" ? "input" : "result");
+            if (data === null) throw new PersistenceError("not_found");
+            return validateResponse(operation,{ status: 200,body: { data } });
+          }
+          if (!options.githubAgent) throw new PersistenceError("not_found");
+        }
         if (options.githubAgent && workspace === options.githubAgent.workspaceId && githubProfileOperation(operation)) {
           const write = operation === "publishAgentProfile" || operation === "validateAgentTemplate";
           if (write && !request.trustedOrigin) throw new CsrfError();
@@ -389,6 +551,16 @@ export async function openDurableIam(config: MongoSettings, options: Options) {
             (options.execution || options.githubAgent) && error instanceof PersistenceError && error.code === "not_found") {
           return operationError(operation,request.requestId,new PlatformNotFoundError("Resource unavailable"));
         }
+        if (options.execution?.background && (isBackgroundTaskOperation(operation) || taskRunReads.has(operation) ||
+          ["listTaskNotifications","getTaskNotification","markTaskNotificationRead","getInteractionDestination","createNotificationConversation",
+            "listConversationNotifications","deleteNotificationConversation","listArtifacts","captureArtifact","inspectArtifact","listArtifactVersions",
+            "readArtifactVersion","exportArtifactVersion","archiveArtifact"].includes(operation))) {
+          if (domainError(error)) return operationError(operation,request.requestId,error);
+          if (error instanceof PersistenceError && error.code === "not_found")
+            return operationError(operation,request.requestId,new PlatformNotFoundError("Protected task resource unavailable"));
+          if (error instanceof ZodError || error instanceof SyntaxError || error instanceof PersistenceError && error.code === "invalid_input")
+            return operationError(operation,request.requestId,new PlatformInvalidInputError("Invalid task request"));
+        }
         if (logicalError) {
           for (const event of failures) await audit.append(event);
           return operationError(operation,request.requestId,logicalError);
@@ -408,6 +580,9 @@ export async function openDurableIam(config: MongoSettings, options: Options) {
       return reply.code(status).send(ApiError.parse({ code: status === 413 ? "PAYLOAD_TOO_LARGE" : status === 415 ? "UNSUPPORTED_MEDIA_TYPE" :
         status === 400 ? "BAD_REQUEST" : "INTERNAL",message: status === 500 ? "Unexpected server error" : "Invalid request",requestId: req.id }));
     });
+    if (options.execution?.background && config.environment !== "production" && !options.credentialBoundary) {
+      registerTaskWebhook(app,org,clock,durableTaskAdmission(runtime,options.execution));
+    }
     registerBusinessRoutes(app,async (operation,req,reply) => {
       const csrf = req.headers["x-csrf-token"], key = req.headers["idempotency-key"];
       reply.header("cache-control","no-store");

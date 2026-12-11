@@ -105,6 +105,8 @@ export class MongoKnowledgeSources implements SourceDirectory, SourceTransaction
   }
   async managesConfluence(ws: string,id: string) {
     if (ws !== this.request.scope.workspaceId) return false;
+    // The GitHub-only host has no Confluence authority identity or database grants.
+    if (this.canonicalGitHub && !this.confluence) return false;
     return this.request.read(ws,async rows => !!await new IamState(rows.tx,rows.scope.organisationId).one("atlassian_connector_setups",
       { id, "data.product": "confluence", "data.ownership.workspaceId": ws }));
   }
@@ -205,6 +207,8 @@ export class MongoKnowledgeSources implements SourceDirectory, SourceTransaction
     stored.sort((a,b) => a.ordinal-b.ordinal);
     const history: typeof stored = [];
     const versions = new Map<number,KnowledgeSource | undefined>();
+    const origin = (await rows.one("source_binding_versions",{ id: sourceId,revision: 1 }))?.value;
+    versions.set(1,origin);
     for (const row of stored) {
       if (row.confluenceAcquisition && row.githubAcquisition) continue;
       if (!versions.has(row.bindingVersion)) {
@@ -213,7 +217,7 @@ export class MongoKnowledgeSources implements SourceDirectory, SourceTransaction
       }
       const saved = versions.get(row.bindingVersion);
       if (!row.confluenceAcquisition &&
-          !await retainedGitHubSourceIsAuthentic(rows,row,source,saved,id => this.githubVerificationKey(id))) continue;
+          !await retainedGitHubSourceIsAuthentic(rows,row,origin,saved,id => this.githubVerificationKey(id))) continue;
       if (!row.githubAcquisition &&
           !await retainedConfluenceSourceIsAuthentic(rows,row,source,saved,this.confluence?.key)) continue;
       history.push(row);

@@ -1,6 +1,6 @@
 import { materialView,metadataPipeline } from "./secret-format";
 import { credentialIndexes } from "./credential-schema";
-import { taskIndexes } from "./task-schema";
+import { taskDeliveryIndexes, taskIndexes } from "./task-schema";
 import type { Db, IndexDescriptionInfo } from "mongodb";
 import { knowledgeIndexes } from "./knowledge-schema";
 import { retrievalIndexes } from "./retrieval-schema";
@@ -107,7 +107,9 @@ const migrations = [{ version: 1, id: "001-workspace-migration-foundation", inde
 { version: 12, id: "012-atlassian-onboarding", indexes: atlassianSetupIndexes,
   checksum: fingerprint({ version: 12,codecVersion: 3,indexes: atlassianSetupIndexes }) },
 { version: 13, id: "013-atlassian-operational-authority", indexes: atlassianRefreshIndexes,
-  checksum: fingerprint({ version: 13,codecVersion: 1,indexes: atlassianRefreshIndexes }) }];
+  checksum: fingerprint({ version: 13,codecVersion: 1,indexes: atlassianRefreshIndexes }) },
+{ version: 14, id: "014-durable-task-delivery", indexes: taskDeliveryIndexes,
+  checksum: fingerprint({ version: 14,codecVersion: 1,indexes: taskDeliveryIndexes }) }];
 export const indexes = migrations.flatMap(migration => migration.indexes);
 const names = Object.keys(schemas) as CollectionName[];
 function compatible(expected: Index, actual: IndexDescriptionInfo) {
@@ -213,11 +215,11 @@ export async function applyMigrations(runtime: MongoInfrastructure, clock: Clock
             catch (error) { if (!(error instanceof Error && "code" in error && error.code === 48)) throw error; }
           }
         }
-        if (migration.version === 10) {
+        if (migration.version === 10 || migration.version === 14) {
           // A candidate installation may already contain task data or a partial index build.
           // MongoDB only permits transactional index builds on newly created collections.
           const existing = new Set((await db.listCollections({}, { nameOnly: true }).toArray()).map(c => c.name));
-          for (const spec of await pendingIndexes(db, taskIndexes.filter(i => existing.has(i.collection)))) {
+          for (const spec of await pendingIndexes(db, migration.indexes.filter(i => existing.has(i.collection)))) {
             await db.collection(spec.collection).createIndex(Object.fromEntries(spec.keys.map(key => [key, 1])),
               { name: spec.name, unique: spec.unique });
           }

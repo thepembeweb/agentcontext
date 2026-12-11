@@ -66,8 +66,9 @@ export class ProtectedToolGateway implements ToolGateway {
 
   /** Installed only by the trusted durable host with the protected read workload. */
   forDurableProtectedReads(execution: ExecutionRecord, approvals: import("@agentcontext/ports").RuntimeApprovals,
-    accepts: (tool: VersionedReference) => boolean) {
-    return new ProtectedToolGateway({ ...this.deps, execution: () => execution, approvals: () => approvals }, accepts);
+    accepts: (tool: VersionedReference) => boolean, task?: import("@agentcontext/domain").TriggerVersion) {
+    return new ProtectedToolGateway({ ...this.deps, execution: () => execution, approvals: () => approvals,
+      ...(task && { backgroundVersion: claimed => claimed.id === execution.id ? task : undefined }) }, accepts);
   }
 
   forDurableExecution(execution: ExecutionRecord, approvals: import("@agentcontext/ports").RuntimeApprovals,
@@ -408,7 +409,7 @@ export class ProtectedToolGateway implements ToolGateway {
       }
       const protectedRead = this.protectedRead?.(tool);
       const protectedDispatch = context.effects?.readProtected;
-      if (protectedRead && (!protectedDispatch || !external || !adapterRequest || external.adapter.kind === "write" || e.trigger))
+      if (protectedRead && (!protectedDispatch || !external || !adapterRequest || external.adapter.kind === "write" || e.trigger && !e.background))
         throw new ToolGatewayError("TOOL_PERMISSION");
       const issue = protectedRead ? (timeoutMs: number, signal: AbortSignal) => protectedDispatch!({
         tool, receipt, args, connectorId: adapterRequest!.connectorId, resource: adapterRequest!.resource,

@@ -2,9 +2,10 @@ import type { Db } from "mongodb";
 import { fingerprint } from "./fingerprint";
 import { z } from "zod";
 import { secretRoles } from "./secret-roles";
+import { githubAcceptanceDatabase, githubIamFenceCollection } from "./github-iam-fence";
 
 export function githubAcceptanceRoles(database: string, provider = "mongodb") {
-  if (!/^ac_m69e_[a-z0-9_]{1,50}$/u.test(database) || (provider !== "mongodb" && provider !== "aws-secrets-manager")) {
+  if (!githubAcceptanceDatabase.test(database) || (provider !== "mongodb" && provider !== "aws-secrets-manager")) {
     throw new Error("Invalid GitHub acceptance role scope");
   }
   const grant = (collection: string,...actions: string[]) => ({ resource: { db: database,collection },actions });
@@ -14,7 +15,7 @@ export function githubAcceptanceRoles(database: string, provider = "mongodb") {
       "connector_credentials","connector_credential_operations","connector_credential_versions","connector_credential_grants",
       "connector_activations","connector_shares","github_connector_setups","github_verified_coverage",
       "exec_policies","exec_policy_current","schema_control"],"find"),
-    grant("iam_organisations","find","update"),grant("workspace_modes","find","update"),
+    grant("iam_organisations","find"),grant(githubIamFenceCollection,"find","update"),grant("workspace_modes","find"),
     grant("audit_events","insert"),grant("","listCollections","listIndexes")
   ];
   const sharedExecution = [
@@ -25,7 +26,7 @@ export function githubAcceptanceRoles(database: string, provider = "mongodb") {
   ];
   const ordinary = [
     ...authority,...sharedExecution,grant("exec_evidence","find"),grant("profile_bindings","update"),
-    ...scoped(["exec_records","exec_invocations","exec_attempts","exec_approvals","exec_content","exec_checkpoints",
+    ...scoped(["exec_records","exec_invocations","exec_attempts","exec_content","exec_checkpoints",
       "profile_bindings","profile_versions","exec_definitions"],"insert"),
     ...scoped(["exec_starts","exec_model_results","source_binding_versions","knowledge_snapshots","knowledge_job_evidence",
       "knowledge_revisions","knowledge_approvals","knowledge_receipts","operation_receipts"],"find","insert"),
@@ -38,7 +39,7 @@ export function githubAcceptanceRoles(database: string, provider = "mongodb") {
   ];
   const actions = [...authority,...sharedExecution,grant("exec_evidence","find","insert"),grant("source_bindings","find","update"),grant("source_binding_versions","find"),grant("exec_continuity","find")];
   const management = [
-    ...authority,grant("iam_changes","insert"),
+    ...authority,grant("iam_organisations","update"),grant("workspace_modes","update"),grant("iam_changes","insert"),
     ...scoped(["github_connector_setups","connector_credentials","connector_credential_operations","connector_activations",
       "connector_shares","operation_receipts"],"find","insert","update"),
     ...scoped(["github_verified_coverage","connector_credential_versions"],"find","insert")
@@ -48,6 +49,7 @@ export function githubAcceptanceRoles(database: string, provider = "mongodb") {
     "github-acceptance-ordinary": combine(ordinary),
     "github-acceptance-authentication": combine([
       ...scoped(["iam_sessions"],"find","insert","update"),...scoped(["iam_accounts","iam_credentials","iam_organisations"],"find","update"),
+      grant(githubIamFenceCollection,"update"),
       grant("iam_changes","insert"),grant("audit_events","insert"),grant("iam_throttle","find","insert","update","remove"),
       grant("schema_control","find"),grant("","listCollections","listIndexes")
     ]),

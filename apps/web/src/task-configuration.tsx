@@ -165,7 +165,7 @@ export function TaskConfigurationDetails({ configuration, composition, scope, ef
   question: string;
   procedure: string;
   nextRunAt: string | null;
-  mode: "mock" | "simulated";
+  mode: "mock" | "simulated" | "durable";
   agentName: string;
   monitoring?: Review["monitoring"];
 }) {
@@ -188,8 +188,9 @@ export function TaskConfigurationDetails({ configuration, composition, scope, ef
     {policy.kind !== "none" && policy.quietHours && <><dt>Quiet hours</dt>
       <dd>{policy.quietHours.start}–{policy.quietHours.end} · {policy.quietHours.timeZone}</dd></>}
     <dt>Stop rule</dt><dd>{configuration.stopRule.kind === "after_match" ? "After the first match that commits a notification intent" : "Continue according to schedule"}</dd>
-    <dt>Background consent</dt><dd>Verified for this version and scope</dd>
-    <dt>Execution mode</dt><dd>{mode === "mock" ? "Browser replay · No collected provider evidence" : "Simulated graph · Scripted providers"}</dd>
+    {mode !== "durable" && <><dt>Background consent</dt><dd>Verified for this version and scope</dd></>}
+    <dt>Execution mode</dt><dd>{mode === "durable" ? "Protected background execution" :
+      mode === "mock" ? "Browser replay · No collected provider evidence" : "Simulated graph · Scripted providers"}</dd>
     <dt>Requested budgets</dt><dd>{budgets(configuration.requestedBudgets)}</dd>
     <dt>Effective budgets</dt><dd>{budgets(effectiveBudgets)}</dd>
     <dt>Pinned composition</dt><dd><details><summary>Graph, model, skills and tools</summary>

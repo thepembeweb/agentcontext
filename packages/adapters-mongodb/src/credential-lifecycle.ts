@@ -4,7 +4,7 @@ import { credentialBinding, credentialIdentity, internalId, interruptible, match
   storeFor, type StorageProvider, validateMaterial, versionReference, type CredentialBinding, type SecretInspector, type SecretReference,
   type SecretRetirement, type SecretReader, type SecretMaterial, type SecretWriter, type StorageCommand } from "@agentcontext/credential-management";
 import { defaultConnectorRestrictions, connectorAuthorityEvidence, credentialExpiry, credentialStatus, permitsCredential, sameConnectorTarget,
-  type ConnectorTarget, type ConnectorUse, type CredentialAuthority, type OrganisationConnectorPolicy } from "@agentcontext/domain";
+  taskVersionId, taskOccurrenceRunId, type ConnectorGrant, type ConnectorTarget, type ConnectorUse, type CredentialAuthority, type OrganisationConnectorPolicy, type TaskBackgroundConsent, type TriggerConsent, type TriggerState } from "@agentcontext/domain";
 import type { Clock, IdGenerator } from "@agentcontext/ports";
 import type { MongoInfrastructure } from "./connection";
 import { verifiedTargets } from "./credential-schema";
@@ -20,6 +20,8 @@ import { assertGitHubConfiguration, fenceGitHubSetup } from "./github-setup-auth
 import { awsSetupBinding, awsSetupSchemas } from "./aws-setup-schema";
 import { atlassianReservation, type AtlassianAttempt } from "./atlassian-setup-schema";
 import type { MongoAtlassianGrantRegistry } from "./atlassian-grants";
+import { MongoTriggers } from "./task-triggers";
+import type { ExecutionRecord } from "@agentcontext/domain/execution";
 
 type Credential = Row<"connector_credentials">;
 type Operation = Row<"connector_credential_operations">;
@@ -48,6 +50,8 @@ export interface CredentialPermission {
   canManageOrganisation?(user: import("@agentcontext/domain").User, organisation: import("@agentcontext/domain").Organisation): boolean;
   /** Check current management/use entitlement, membership, owner and session in the supplied transaction. */
   fence(tx: TransactionContext, actor: Attribution, binding: CredentialBinding, intent: Intent): Promise<number>;
+  /** Called only after the lifecycle has loaded the current, persisted task consent. */
+  fenceTask?(tx: TransactionContext, actor: Attribution, binding: CredentialBinding, consentDeadline: number): Promise<number>;
 }
 export interface CredentialVerifier {
   /** Isolated trusted verifier, returns the actual verified scope for this immutable challenge. */
@@ -100,13 +104,14 @@ export class MongoCredentialLifecycle {
     credential: Credential | null; policy: OrganisationConnectorPolicy; workspace: Row<"workspace_modes">; authorityRevision: number;
     targets: ConnectorTarget[]; shareTargets: ConnectorTarget[] | undefined; projection: string; validUntil: number;
     githubEnrollment: string | undefined;
-  }) => Promise<T>, existing?: TransactionContext, budget?: TransactionBudget) {
+  }) => Promise<T>, existing?: TransactionContext, budget?: TransactionBudget, taskDeadline?: number) {
     const actor = actorOf(who), binding = parse(credentialBinding,input);
     if (binding.organisationId !== actor.organisationId || (binding.workspaceId !== null && binding.workspaceId !== actor.workspaceId)) fail("not_found");
     const key = { organisationId: actor.organisationId, credentialId: credentialIdentity(binding) };
     const run = async (tx: TransactionContext) => {
       const state = new IamState(tx,actor.organisationId);
-      const validUntil = await this.permission.fence(tx,actor,binding,intent);
+      const validUntil = taskDeadline === undefined ? await this.permission.fence(tx,actor,binding,intent) :
+        await this.permission.fenceTask?.(tx,actor,binding,taskDeadline) ?? fail("not_found");
       const org = await state.orgRow(), workspace = await state.one("workspace_modes",tenantOf(actor));
       if (!org || !workspace || workspace.status !== "active" || !Number.isFinite(validUntil)) fail("not_found");
       const { connectorPolicy: policy } = org;
@@ -989,10 +994,116 @@ export class MongoCredentialLifecycle {
 
   active(who: Attribution,input: CredentialBinding,requested: ConnectorUse,existing?: TransactionContext,
     related: readonly ConnectorUse[] = []) {
+    return this.selectActive(who,input,requested,existing,related);
+  }
+
+  /** Review and admission receive only an authority digest and an expiry, never a secret reference. */
+  async inspectTaskCredential(tx: TransactionContext, who: Attribution, triggerId: string, requestedExpiry?: number) {
+    const actor = actorOf(who);
+    const { row, credential, bindings, consent } = await this.taskCredential(tx,actor,triggerId,requestedExpiry,true);
+    const selected = await this.taskSelection(tx,actor,row,credential,bindings,consent,requestedExpiry);
+    const digest = this.taskCredentialDigest(selected,bindings);
+    if (requestedExpiry === undefined && digest !== consent?.connectorAuthority) fail("not_found");
+    return { digest, validUntil: selected.validUntil };
+  }
+
+  /** Only the fenced invocation store calls this. Scope is derived again from the persisted execution and task. */
+  async activeTask(tx: TransactionContext, who: Attribution, execution: ExecutionRecord, connectorId: string,
+    targets: readonly ConnectorTarget[], revision: number, disclosure = false) {
+    const actor = actorOf(who), origin = execution.trigger, background = execution.background;
+    if (!origin || !background || execution.principalId !== actor.principalId || !targets.length ||
+        actor.sessionId !== background.principalId && !disclosure) fail("not_found");
+    const owner = { ...actor,sessionId: background.principalId };
+    const { row, credential, bindings, consent } = await this.taskCredential(tx,owner,origin.triggerId,undefined,disclosure);
+    const stored = await new IamState(tx,actor.organisationId).one("exec_records",{ workspaceId: actor.workspaceId,
+      executionId: execution.id,simulationGeneration: execution.simulationGeneration,principalId: actor.principalId,sessionId: owner.sessionId });
+    if (!stored || fingerprint(stored.value.background) !== fingerprint(background) ||
+      (!disclosure && (stored.value.status !== "running" || stored.value.cancellationRequestedAt))) fail("not_found");
+    const d = row.definition;
+    const occurrence = row.occurrences.find(item => item.id === origin.occurrenceId);
+    if (!consent || d.generation !== execution.simulationGeneration || d.version !== origin.version ||
+      row.task?.id !== background.taskId || background.principalId !== consent.principalId || background.consentRevision !== consent.revision ||
+      background.taskVersionId !== consent.taskVersionId || background.taskRunId !== taskOccurrenceRunId(origin.occurrenceId) ||
+      occurrence?.status !== "dispatched" || occurrence.executionId !== execution.id || occurrence.version !== d.version ||
+      row.task.cancelling.includes(execution.id) || credential.revision !== revision || credential.binding.connectorId !== connectorId) fail("not_found");
+    const version = row.versions[d.version - 1]!;
+    if (fingerprint(version.composition) !== fingerprint(execution.compositionSnapshot)) fail("not_found");
+    const selected = await this.taskSelection(tx,owner,row,credential,bindings,consent);
+    if (this.taskCredentialDigest(selected,bindings) !== consent.connectorAuthority) fail("not_found");
+    const requested = targets.map(target => bindings.find(pin => sameConnectorTarget(target,pin)));
+    const [first,...related] = requested;
+    if (!first || related.some(pin => !pin)) fail("not_found");
+    // Keep the existing invocation pin bound to its first target and all preflight targets.
+    return this.taskSelection(tx,owner,row,credential,[first,...related.filter((pin): pin is TriggerConsent => !!pin)],consent);
+  }
+
+  private async taskCredential(tx: TransactionContext, actor: Attribution, triggerId: string, requestedExpiry?: number,
+    allowSettled = false) {
+    if (this.runtime.environment === "production") fail("not_found");
+    const row = await MongoTriggers.read(tx,actor,triggerId,true);
+    if (!row?.task || row.definition.ownerId !== actor.principalId) fail("not_found");
+    const d = row.definition, consent = row.task.backgroundConsent;
+    const version = row.versions[d.version - 1]!, composition = version.composition, binding = composition.connectorBindings[0];
+    const state = new IamState(tx,actor.organisationId), org = await state.organisation();
+    const policy = org?.connectorPolicy.restrictions ?? defaultConnectorRestrictions;
+    const now = this.clock.now().getTime(), expiry = requestedExpiry ?? (consent && Date.parse(consent.expiresAt));
+    if (!org || !policy.allowBackground || !expiry || !Number.isSafeInteger(expiry) || expiry <= now ||
+      expiry - (requestedExpiry === undefined ? Date.parse(consent!.issuedAt) : now) > policy.maxGrantLifetimeMs ||
+      requestedExpiry === undefined && (!consent || consent.revokedAt || Date.parse(consent.issuedAt) > now ||
+        consent.taskVersionId !== taskVersionId(row.task.id,d.version) || d.status !== "active" && !(allowSettled && d.status === "completed"))) fail("not_found");
+    if (requestedExpiry === undefined && (actor.sessionId !== consent!.principalId ||
+      consent!.principalId !== "task-principal-" + fingerprint([consent!.reviewedDigest,consent!.revision]))) fail("not_found");
+    if (binding?.mode !== "managed" || composition.connectorBindings.length !== 1 || !version.bindings.length ||
+      version.bindings.some(pin => pin.connectorId !== binding.connectorId || pin.delegationId !== null ||
+        !binding.resourceIds.includes(pin.providerResourceId) || !binding.requiredCapabilities.includes(pin.capability) ||
+        !pin.region || !binding.regions?.some(region => region === pin.region))) fail("not_found");
+    const activated = await state.one("connector_activations",{ workspaceId: d.workspaceId,id: binding.connectorId,status: "active",mode: "managed" });
+    const credential = activated && await state.one("connector_credentials",{ "binding.connectorId": binding.connectorId,
+      "binding.originId": activated.originId,"binding.workspaceId": null,"binding.ownerId": null,"binding.provider": "aws",
+      "binding.authentication": "managed-role",revokedAt: null });
+    if (!credential || !credential.activeVersion || version.bindings.some(pin => pin.credentialVersion !== credential.revision)) fail("not_found");
+    return { row,credential,bindings: version.bindings,consent };
+  }
+
+  private taskSelection(tx: TransactionContext, actor: Attribution, row: TriggerState, credential: Credential,
+    bindings: readonly TriggerConsent[], consent: TaskBackgroundConsent | undefined,
+    requestedExpiry?: number) {
+    const d = row.definition, version = row.versions[d.version - 1]!;
+    const current = requestedExpiry === undefined ? consent : undefined;
+    const expiry = requestedExpiry ?? Date.parse(current!.expiresAt);
+    // The confirmed task is the managed credential's delegation. Project it into the canonical grant evaluator.
+    const offers = bindings.map(pin => {
+      const id = "task-credential-" + fingerprint([current?.principalId ?? d.id,pin]);
+      const profile = { agentProfileId: version.input.agentProfileId,agentProfileVersionId: version.input.agentProfileVersionId,
+        selectionRevision: version.input.selectionRevision };
+      const target = { providerResourceId: pin.providerResourceId,region: pin.region,capability: pin.capability };
+      const use: ConnectorUse = { ...target,...profile,consentId: id,purpose: "background",credentialVersion: pin.credentialVersion };
+      const grant: ConnectorGrant = { organisationId: d.organisationId,workspaceId: d.workspaceId,principalId: d.ownerId,
+        ownerId: d.ownerId,id,connectorId: pin.connectorId,provider: "aws",target,
+        credentialVersion: pin.credentialVersion,authorisation: { ...profile,kind: "background-consent",delegationId: null },
+        createdAt: current ? Date.parse(current.issuedAt) : this.clock.now().getTime(),expiresAt: expiry,revision: current?.revision ?? 1,revokedAt: null };
+      return { use,grant };
+    });
+    const [first,...related] = offers;
+    if (!first) fail("not_found");
+    return this.selectActive(actor,credential.binding,first.use,tx,related.map(offer => offer.use),
+      { grants: offers.map(offer => offer.grant),deadline: expiry,sessionBound: !current });
+  }
+
+  private taskCredentialDigest(selected: Awaited<ReturnType<MongoCredentialLifecycle["selectActive"]>>, bindings: readonly TriggerConsent[]) {
+    const { reference,credential,aws,policy } = selected;
+    if (!aws || reference.store !== storeFor(this.storageProvider)) fail("not_found");
+    // Exclude the organisation revision itself. The execution host verifies scoped IAM continuity.
+    const { authorityRevision: _authorityRevision,...providerPin } = aws;
+    return fingerprint(["managed-task-credential-v1",reference,credential,providerPin,policy,bindings]);
+  }
+
+  private selectActive(who: Attribution,input: CredentialBinding,requested: ConnectorUse,existing?: TransactionContext,
+    related: readonly ConnectorUse[] = [], task?: { grants: ConnectorGrant[]; deadline: number; sessionBound: boolean }) {
     const use = structuredClone(requested), additional = structuredClone(related);
     return this.transaction(who,input,"use",async ({ state,actor,binding,key,credential,targets,shareTargets,policy,validUntil,authorityRevision,workspace,projection,githubEnrollment }) => {
       if (!credential?.activeVersion || credential.revokedAt !== null || [use,...additional].some(target =>
-        target.purpose === "background" || target.credentialVersion !== credential.revision)) fail("not_found");
+        (target.purpose === "background") !== !!task || target.credentialVersion !== credential.revision)) fail("not_found");
       const version = await state.one("connector_credential_versions",{ ...key,"ref.versionId": credential.activeVersion });
       if (!version) fail("not_found");
       const op = await this.operation(state,binding,version.operationId);
@@ -1004,11 +1115,11 @@ export class MongoCredentialLifecycle {
       const aws = await this.awsAuthority(state,binding,op,shareTargets);
       const eligible = op.targets.filter(t => targets.some(r => sameConnectorTarget(t,r)) && (!aws || includesAwsTargets(aws.targets,[t])));
       const authority = asAuthority(binding,credential.revision,version.createdAt,version.expiresAt,eligible);
-      const matches = await state.tx.collection("connector_credential_grants").list({ ...key,workspaceId: actor.workspaceId,
+      const matches = task ? [] : await state.tx.collection("connector_credential_grants").list({ ...key,workspaceId: actor.workspaceId,
         principalId: actor.principalId,credentialVersion: credential.revision,revokedAt: null },65);
       if (matches.length > 64) fail("not_found");
-      const delegated = matches.map(row => decode("connector_credential_grants",row));
-      let authorityUntil = validUntil;
+      const delegated = task?.grants ?? matches.map(row => decode("connector_credential_grants",row));
+      let authorityUntil = Math.min(validUntil,task?.deadline ?? Infinity);
       for (const target of [use,...additional]) {
         const evidence = connectorAuthorityEvidence(authority,policy,actor.workspaceId,actor.principalId,target,delegated,this.clock.now().getTime());
         if (!evidence) fail("not_found");
@@ -1020,6 +1131,6 @@ export class MongoCredentialLifecycle {
         validUntil: authorityUntil,
         ...(aws && { aws: { ...aws,originId: binding.originId,proof: op.proof,operationId: op.operationId,
            authorityRevision,workspaceAuthorityRevision: workspace.authorityRevision,dependencyRevision: workspace.dependencyRevision,projection } }) };
-    },existing);
+    },existing,undefined,task?.sessionBound === false ? task.deadline : undefined);
   }
 }

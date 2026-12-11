@@ -189,39 +189,53 @@ export class MongoExecutionStore {
     return this.runtime.transaction("execution-find-start",tx => this.previous(tx,key,detached,delivery));
   }
   async create(proposed: ExecutionRecord, key?: string, protectedInput?: ModelJson, delivery: "queue" | "foreground" = "queue") {
-    const value = parse(ExecutionRecordDto,proposed), scope = executionScope(value), { principalId, sessionId } = this.actor;
-    const input = protectedInput === undefined ? undefined : decode("exec_content",{ ...scope,schemaVersion: 1,kind: "input",epoch: 0,value: structuredClone(protectedInput) });
-    if (value.organisationId !== this.actor.organisationId || value.workspaceId !== this.actor.workspaceId || value.principalId !== principalId ||
-        value.simulationGeneration !== this.generation || value.revision !== 1 || value.status !== "queued" || value.cancellationRequestedAt ||
-        value.startedAt || value.trigger || fingerprint(value.budget) !== fingerprint(executionBudgetSnapshot(value.effectiveLimits,[],0))) fail("invalid_input");
+    const admission = this.captureAdmission(proposed,protectedInput);
+    const { value } = admission;
+    if (value.trigger || value.background) fail("invalid_input");
     if (delivery === "foreground" && (value.compositionSnapshot.tools.length !== 1 ||
         !isIndependentJiraTaskCreation(value.compositionSnapshot.tools[0]!.tool))) fail("invalid_input");
-    return this.runtime.transaction("execution-admit",async tx => {
-      // The IAM/workspace fences serialize admission, including an absent admission receipt.
-      const proof = await this.authority.check(tx,this.actor,value,"admit");
-      if (key !== undefined) {
-        const existing = await this.previous(tx,key,input?.value,delivery);
-        if (existing) return existing;
-      }
-      if (await tx.collection("exec_records").findOne({ executionId: value.id })) return "duplicate" as const;
-      const row: ExecutionRow = { ...scope,principalId,sessionId,schemaVersion: 1,value,eventHead: 0,traceHead: 0,epoch: 0,lease: null,claimed: false,
-        deadlineMs: null,firstClaimMs: null,authorityRevision: proof.revision,authorityUntil: proof.validUntil,dependencyPin: proof.dependencyPin ?? null,authorityRole: proof.role,
-        logicalTools: 0,attempts: 0,retries: 0,modelCalls: 0,hasInput: input !== undefined,suspension: null,plannedResumes: 0,
-        ...(delivery === "foreground" && { foreground: true }) };
-      const u = unit(tx,row,this.clock.now().getTime());
-      if (!row.foreground) await insertIntent(u,"admission");
-      await u.activity("queued");
-      await u.trace({ kind: "execution",state: "queued",revision: 1,workerAttempt: 0 });
-      await tx.collection("exec_records").insertOne(decode("exec_records",row));
-      if (input) await tx.collection("exec_content").insertOne(input);
-      if (key !== undefined) await tx.collection("exec_starts").insertOne(decode("exec_starts",{ ...scope,schemaVersion: 1,principalId,key,
-        fingerprint: fingerprint([input !== undefined,input?.value ?? null]) }));
-      await appendAudit(tx,{ id: "execution-admit-"+fingerprint(scope),organisationId: value.organisationId,workspaceId: value.workspaceId,
-        actorId: principalId,requestId: value.correlationId,timestamp: value.createdAt,resourceId: value.id,resourceType: "execution",
-        action: "execution:start",outcome: "success",metadata: { correlationId: value.correlationId,executionStatus: "queued" } });
-      if (this.clock.now().getTime() >= proof.validUntil) fail("not_found");
-      return "created" as const;
-    });
+    return this.runtime.transaction("execution-admit",tx => this.insertAdmission(tx,admission,delivery,key));
+  }
+  createForTask(tx: TransactionContext, proposed: ExecutionRecord, key: string, protectedInput: ModelJson) {
+    const admission = this.captureAdmission(proposed,protectedInput);
+    if (!admission.value.trigger || admission.value.background?.principalId !== this.actor.sessionId) fail("invalid_input");
+    return this.insertAdmission(tx,admission,"queue",key);
+  }
+
+  private captureAdmission(proposed: ExecutionRecord, protectedInput?: ModelJson) {
+    const value = parse(ExecutionRecordDto,proposed), scope = executionScope(value);
+    const input = protectedInput === undefined ? undefined : decode("exec_content",{ ...scope,schemaVersion: 1,kind: "input",epoch: 0,value: structuredClone(protectedInput) });
+    if (value.organisationId !== this.actor.organisationId || value.workspaceId !== this.actor.workspaceId || value.principalId !== this.actor.principalId ||
+        value.simulationGeneration !== this.generation || value.revision !== 1 || value.status !== "queued" || value.cancellationRequestedAt ||
+        value.startedAt || fingerprint(value.budget) !== fingerprint(executionBudgetSnapshot(value.effectiveLimits,[],0))) fail("invalid_input");
+    return { value,scope,input };
+  }
+  private async insertAdmission(tx: TransactionContext, admission: ReturnType<MongoExecutionStore["captureAdmission"]>, delivery: "queue" | "foreground", key?: string) {
+    const { value,scope,input } = admission, { principalId,sessionId } = this.actor;
+    // The IAM/workspace fences serialize admission, including an absent admission receipt.
+    const proof = await this.authority.check(tx,this.actor,value,"admit");
+    if (key !== undefined) {
+      const existing = await this.previous(tx,key,input?.value,delivery);
+      if (existing) return existing;
+    }
+    if (await tx.collection("exec_records").findOne({ executionId: value.id })) return "duplicate" as const;
+    const row: ExecutionRow = { ...scope,principalId,sessionId,schemaVersion: 1,value,eventHead: 0,traceHead: 0,epoch: 0,lease: null,claimed: false,
+      deadlineMs: null,firstClaimMs: null,authorityRevision: proof.revision,authorityUntil: proof.validUntil,dependencyPin: proof.dependencyPin ?? null,authorityRole: proof.role,
+      logicalTools: 0,attempts: 0,retries: 0,modelCalls: 0,hasInput: input !== undefined,suspension: null,plannedResumes: 0,
+      ...(delivery === "foreground" && { foreground: true }) };
+    const u = unit(tx,row,this.clock.now().getTime());
+    if (!row.foreground) await insertIntent(u,"admission");
+    await u.activity("queued");
+    await u.trace({ kind: "execution",state: "queued",revision: 1,workerAttempt: 0 });
+    await tx.collection("exec_records").insertOne(decode("exec_records",row));
+    if (input) await tx.collection("exec_content").insertOne(input);
+    if (key !== undefined) await tx.collection("exec_starts").insertOne(decode("exec_starts",{ ...scope,schemaVersion: 1,principalId,key,
+      fingerprint: fingerprint([input !== undefined,input?.value ?? null]) }));
+    await appendAudit(tx,{ id: "execution-admit-"+fingerprint(scope),organisationId: value.organisationId,workspaceId: value.workspaceId,
+      actorId: principalId,requestId: value.correlationId,timestamp: value.createdAt,resourceId: value.id,resourceType: "execution",
+      action: "execution:start",outcome: "success",metadata: { correlationId: value.correlationId,executionStatus: "queued" } });
+    if (this.clock.now().getTime() >= proof.validUntil) fail("not_found");
+    return "created" as const;
   }
   findById(executionId: string) { return this.withExecution(executionId,"observe",async u => u.row.value); }
   listByWorkspace(after: string | null = null,limit = 32) {

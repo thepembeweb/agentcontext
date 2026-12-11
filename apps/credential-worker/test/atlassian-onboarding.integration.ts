@@ -438,7 +438,10 @@ it("preserves the complete migration 012 registry while adding operational index
     await applyMigrations(f.runtime, clock);
     const after = await migrationStatus(f.db);
     expect(after?.applied.slice(0, 12)).toEqual(published);
-    expect(after?.applied.at(-1)).toMatchObject({ version: 13, id: "013-atlassian-operational-authority" });
+    expect(after?.applied.slice(-2)).toMatchObject([
+      { version: 13, id: "013-atlassian-operational-authority" },
+      { version: 14, id: "014-durable-task-delivery" }
+    ]);
     await verifyIndexes(f.db);
   } finally { await f.close(); }
 }, 30_000);
@@ -2255,6 +2258,12 @@ it.each(["before approval", "after approval", "after worker restart"] as const)(
       const store = new MongoExecutionStore(t.f.runtime, t.f.actor, 1, jiraExecutionAuthority, t.testClock, { next: prefix => prefix + "-r01" });
       expect(await store.acquireLease(executionId, "ordinary", 1000)).toEqual({ status: "obsolete" });
       expect(await store.reconcileDelivery(executionId, 0, "ordinary-r01")).toBe("ineligible");
+      expect((await store.recoveryPage()).items).toEqual([]);
+      const start = await t.f.db.collection("exec_starts").findOne({ executionId });
+      const input = await store.content(executionId, "input");
+      expect(input).not.toBeNull();
+      expect(await store.findStart(start!.key, input)).toBe("input_conflict");
+      expect(await store.findStart(start!.key, input, "foreground")).toMatchObject({ existing: { id: executionId } });
       expect(await t.f.db.collection("exec_outbox").countDocuments({ executionId })).toBe(0);
       if (phase === "after approval") await approve(executionId);
       const running = phase === "after worker restart" ? (await attach()).api : api;

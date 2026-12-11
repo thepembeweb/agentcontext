@@ -37,6 +37,7 @@ export const executionSchemas = {
     logicalTools: count, attempts: count, retries: count, modelCalls: count, hasInput: z.boolean(), suspension: ApprovalSuspensionDto.nullable(), plannedResumes: count
   }).refine(r => r.executionId === r.value.id && r.principalId === r.value.principalId && r.workspaceId === r.value.workspaceId &&
     r.organisationId === r.value.organisationId && r.simulationGeneration === r.value.simulationGeneration &&
+    (!r.value.background || r.sessionId === r.value.background.principalId) &&
     (!r.lease || r.lease.executionId === r.executionId && r.lease.simulationGeneration === r.simulationGeneration && r.lease.fencingToken === r.epoch) &&
     (!r.claimed || r.lease !== null) && (r.firstClaimMs === null ? r.deadlineMs === null : r.deadlineMs === r.firstClaimMs+r.value.effectiveLimits.maxDurationMs)),
   exec_starts: scoped.extend({ principalId: id, key: id, fingerprint: digest }),

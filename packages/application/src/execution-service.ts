@@ -47,7 +47,7 @@ function triggerExecutionInput(input: TriggerInput) {
   return { agentProfileId: input.agentProfileId, ...(input.investigation && { investigation: input.investigation }) };
 }
 
-function taskExecutionInput(input: TriggerInput, taskInstructions: string) {
+export function taskExecutionInput(input: TriggerInput, taskInstructions: string) {
   if (!input.investigation || input.monitoring) throw new PlatformInvalidInputError("Tasks require an investigation");
   return { agentProfileId: input.agentProfileId, investigation: { question: input.investigation.question, taskInstructions } };
 }

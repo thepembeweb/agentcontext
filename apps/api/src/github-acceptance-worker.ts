@@ -1,7 +1,7 @@
 import { rejectQaMode } from "./qa-environment";
 import { createPrivateKey,createPublicKey,randomBytes,randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { chmod,readFile } from "node:fs/promises";
+import { chmod } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 import { MongoInfrastructure,PersistenceError,verifyFoundation,verifyGitHubAcceptanceDatabaseRoles,type ExecutionAuthority } from "@agentcontext/adapters-mongodb";
 import { githubRepositoryInvestigationSchema } from "@agentcontext/contracts/github-reads";
@@ -71,7 +71,8 @@ export async function startGitHubAcceptanceWorker(env: NodeJS.ProcessEnv,send: P
   const sourceKey = pinGitHubAuthorityFile(files+"source.key"), evidenceKey = pinGitHubAuthorityFile(files+"evidence.key");
   const key = pinGitHubAuthorityFile(files+"listener.key"), cert = pinGitHubAuthorityFile(files+"listener.crt");
   const edgeClientCa = pinGitHubAuthorityFile(files+"edge-client-ca.crt");
-  const pins = [operatorKey,isolationKey,sourcePublicKey,appKey,channel,receipt,sourceKey,evidenceKey,key,cert,edgeClientCa];
+  const mongoFiles = ["management.mongo","action.mongo","authentication.mongo"].map(name => pinGitHubAuthorityFile(files+name));
+  const pins = [operatorKey,isolationKey,sourcePublicKey,appKey,channel,receipt,sourceKey,evidenceKey,key,cert,edgeClientCa,...mongoFiles];
   if (configuration.type === "aws-secrets-manager") pins.push(pinGitHubAuthorityFile(files+"aws-workload.json"));
   const verifier = createPublicKey(operatorKey.value);
   const reviewer = createPublicKey(isolationKey.value);
@@ -83,7 +84,7 @@ export async function startGitHubAcceptanceWorker(env: NodeJS.ProcessEnv,send: P
       current: () => !shutdown.signal.aborted && deployment.current() && scope.current() && providerFile.current() &&
         enrollment.current() && pins.every(pin => pin.current()) } });
 
-  const uris = await Promise.all(["management.mongo","action.mongo","authentication.mongo"].map(name => readFile(files+name,"utf8")));
+  const uris = mongoFiles.map(file => file.value.toString("utf8"));
   const [managementIdentity,actionIdentity,authenticationIdentity] = uris.map(uri => ({
     uri: authenticatedMongoUri(uri.trim()),database: configuration.database,environment: "production" as const
   }));

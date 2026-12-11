@@ -5,6 +5,7 @@ import type { AuthorisationWriteProof, Clock, PlatformWriteResult } from "@agent
 import { MongoInfrastructure } from "./connection";
 import { fail, PersistenceError } from "./errors";
 import { IamState } from "./iam-state";
+import { advanceGitHubWorkspaceContent, githubAcceptanceDatabase, gitHubWorkspaceContentRevision } from "./github-iam-fence";
 import { actorOf, appendAudit, tenantOf } from "./records";
 import { decode, fingerprint, type Attribution, type CollectionName, type Row, type Scope } from "./schema";
 import type { TransactionBudget, TransactionContext } from "./transaction";
@@ -89,7 +90,8 @@ export class KnowledgeRequest {
   private expiresAt: number;
   get deadline() { return this.expiresAt; }
   constructor(readonly runtime: MongoInfrastructure, actor: Attribution, readonly clock: Clock,
-    readonly iamRevision: number, readonly authorityRevision: number, dependency: number, deadline: number) {
+    readonly iamRevision: number, readonly authorityRevision: number, dependency: number, deadline: number,
+    private contentRevision?: number) {
     this.actor = Object.freeze(actorOf(actor));
     this.scope = Object.freeze(tenantOf(actor));
     this.dependency = dependency;
@@ -107,6 +109,15 @@ export class KnowledgeRequest {
     const session = await state.session({ id: this.actor.sessionId,userId: this.actor.principalId },this.clock.now());
     if (!session) fail("not_found");
     await state.fence(this.iamRevision);
+    if (githubAcceptanceDatabase.test(tx.databaseName)) {
+      const mode = await state.one("workspace_modes",{ workspaceId: this.scope.workspaceId,status: "active",
+        dependencyRevision: this.dependency,authorityRevision: this.authorityRevision });
+      const content = await gitHubWorkspaceContentRevision(tx,this.scope);
+      requireState(mode && content !== undefined && content === this.contentRevision);
+      if (advance) await advanceGitHubWorkspaceContent(tx,this.scope,content);
+      this.live();
+      return;
+    }
     const result = await tx.collection("workspace_modes").updateOne({ ...this.scope,schemaVersion: 1,status: "active",
       dependencyRevision: this.dependency,authorityRevision: this.authorityRevision,fence: { $lt: Number.MAX_SAFE_INTEGER } },
     { $inc: { fence: 1,...(advance && { dependencyRevision: 1 }) } });
@@ -114,6 +125,10 @@ export class KnowledgeRequest {
     this.live();
   }
   fenceRead(tx: TransactionContext) { return this.fence(tx,false); }
+  private advanced() {
+    if (this.contentRevision === undefined) this.dependency++;
+    else this.contentRevision++;
+  }
   async retrievalTransaction<T>(operation: string, body: (rows: KnowledgeRows) => Promise<T>, budget?: TransactionBudget) {
     return this.runtime.transaction(operation,async tx => {
       await this.fence(tx,false);
@@ -153,13 +168,13 @@ export class KnowledgeRequest {
           sessionId: this.actor.sessionId,...(recovery && { command: recovery }) });
         this.live();
       });
-      this.dependency++;
+      this.advanced();
       return success;
     } catch (error) {
       if (error instanceof PersistenceError && error.code === "unknown_outcome") {
         const receipt = await this.runtime.readRecoveryReceipt(tx => new KnowledgeRows(tx,this.scope).one("knowledge_receipts",{ id: key,action,fingerprint: hash,
           principalId: this.actor.principalId,sessionId: this.actor.sessionId }));
-        if (receipt) { this.dependency++; await this.disclose(); return success; }
+        if (receipt) { this.advanced(); await this.disclose(); return success; }
       }
       if (error instanceof PersistenceError && ["duplicate","conflict","write_conflict","transient"].includes(error.code)) return "conflict";
       throw error;

@@ -2,14 +2,15 @@ import type { ProtectedToolGateway } from "@agentcontext/application/execution";
 import { currentExecutionPolicy, PersistenceError, type Attribution, type AwsDisclosureAuthority, type MongoExecutionStore, type MongoExecutionTools,
   type ToolCheck, type TransactionContext } from "@agentcontext/adapters-mongodb";
 import { isProtectedAwsInvestigation, lambdaToolContracts, lambdaToolOperation } from "@agentcontext/contracts/lambda-tools";
-import type { ToolDefinition } from "@agentcontext/domain";
+import type { ToolDefinition, TriggerVersion } from "@agentcontext/domain";
 import type { ExecutionFence, ExecutionRecord } from "@agentcontext/domain/execution";
 import type { CompositionDefinitions, RuntimeApprovals } from "@agentcontext/ports";
+import type { ToolGateway } from "@agentcontext/ports/execution";
 import { durableToolLedger } from "./durable-tool-ledger";
 
 /** Trusted host wiring for an explicitly configured protected workload. The ordinary host receives tool results only. */
 export interface DurableAwsControls {
-  gateway: ProtectedToolGateway;
+  gateway: { forDurableProtectedReads(...args: Parameters<ProtectedToolGateway["forDurableProtectedReads"]>): ToolGateway };
   effects(store: MongoExecutionStore,fence: ExecutionFence,check: ToolCheck): MongoExecutionTools;
   checkDisclosure(tx: TransactionContext,actor: Attribution,execution: ExecutionRecord,now: number,authority: AwsDisclosureAuthority): Promise<number>;
   checkGraphDisclosure?: boolean;
@@ -24,10 +25,13 @@ export function isProtectedAwsDefinition(definition: ToolDefinition) {
     definition.connectorRequirement.capabilities[0] === lambdaToolContracts[op].capability;
 }
 
-export function awsToolCheck(supportsApprovals: boolean): ToolCheck {
+type CheckTaskTool = (tx: TransactionContext, intent: Parameters<ToolCheck>[1]) => Promise<boolean>;
+
+export function awsToolCheck(supportsApprovals: boolean, checkTaskTool?: CheckTaskTool): ToolCheck {
   return async (unit,intent) => {
     const execution = unit.row.value, snapshot = execution.compositionSnapshot;
-    if (!isProtectedAwsInvestigation(snapshot) || execution.trigger) return deny();
+    if (!isProtectedAwsInvestigation(snapshot) || (execution.trigger && !execution.background) ||
+        (execution.background && (!checkTaskTool || !await checkTaskTool(unit.tx,intent)))) return deny();
     const op = lambdaToolOperation(intent.tool);
     const role = unit.row.authorityRole;
     if (!op || !role || intent.effect !== "read-only" || intent.connectorId !== snapshot.connectorBindings[0]?.connectorId ||
@@ -53,13 +57,13 @@ export function awsToolCheck(supportsApprovals: boolean): ToolCheck {
 }
 
 export function workerAws(store: MongoExecutionStore,execution: ExecutionRecord,fence: ExecutionFence,
-  catalog: CompositionDefinitions,control: DurableAwsControls) {
-  if (!isProtectedAwsInvestigation(execution.compositionSnapshot) || execution.trigger) return deny();
-  const effects = control.effects(store,fence,awsToolCheck(!!control.approvals));
+  catalog: CompositionDefinitions,control: DurableAwsControls,checkTaskTool?: CheckTaskTool,taskVersion?: TriggerVersion) {
+  if (!isProtectedAwsInvestigation(execution.compositionSnapshot) || (!!execution.trigger !== !!checkTaskTool) || (!!execution.background !== !!taskVersion)) return deny();
+  const effects = control.effects(store,fence,awsToolCheck(!!control.approvals,checkTaskTool));
   if (!effects.readProtected) throw new PersistenceError("unavailable");
   const approvals: RuntimeApprovals = control.approvals?.(store,fence) ?? {
     assess: async () => null, evidence: async () => () => false, request: async () => deny(), consume: async () => deny()
   };
   return { effects,ledger: durableToolLedger(execution,catalog,effects),approvals,
-    tools: control.gateway.forDurableProtectedReads(execution,approvals,tool => !!lambdaToolOperation(tool)) };
+    tools: control.gateway.forDurableProtectedReads(execution,approvals,tool => !!lambdaToolOperation(tool),taskVersion) };
 }
