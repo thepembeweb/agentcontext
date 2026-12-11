@@ -15,19 +15,19 @@ const id = z.string().regex(/^[a-f0-9]{64}$/u);
 const names = z.object({ edge:id,ordinary:id,protectedWorker:id,mongo:id }).strict();
 const network = z.object({
   Id:id,Name:z.string().min(1),Internal:z.boolean(),EnableIPv6:z.literal(false),Driver:z.literal("bridge"),
-  Options:z.record(z.string()).nullable(),Containers:z.record(z.unknown()).nullable()
+  Options:z.record(z.string(),z.string()).nullable(),Containers:z.record(z.string(),z.unknown()).nullable()
 });
 const inspectedContainer = z.object({
   Id:id,Image:z.string(),Config:z.object({ User:z.string(),Entrypoint:z.array(z.string()).nullable() }),
   State:z.object({ Running:z.boolean(),Pid:z.number().int().nonnegative().optional() }),
   HostConfig:z.object({ ReadonlyRootfs:z.boolean(),Privileged:z.boolean(),NetworkMode:z.string(),PidMode:z.string(),
     CapAdd:z.array(z.string()).nullable(),CapDrop:z.array(z.string()).nullable(),SecurityOpt:z.array(z.string()).nullable(),
-    PortBindings:z.record(z.unknown()).nullable() }),
+    PortBindings:z.record(z.string(),z.unknown()).nullable() }),
   Mounts:z.array(z.object({ Type:z.string(),Source:z.string(),Destination:z.string(),RW:z.boolean(),Propagation:z.string().optional() })),
-  NetworkSettings:z.object({ Networks:z.record(z.object({ NetworkID:id })) })
+  NetworkSettings:z.object({ Networks:z.record(z.string(),z.object({ NetworkID:id })) })
 });
 const inspectedImage = z.object({
-  Id: z.string(),Config: z.object({ Labels: z.record(z.string()).nullable() })
+  Id: z.string(),Config: z.object({ Labels: z.record(z.string(),z.string()).nullable() })
 });
 const policy = z.object({
   authority:z.string().min(1),provider:z.string().min(1),
@@ -256,7 +256,7 @@ async function main() {
   const key = createPrivateKey(await readFile(keyFile));
   if (key.asymmetricKeyType !== "ed25519") return unavailable();
   const evidence = githubActivationEvidence.parse({
-    ...z.record(z.unknown()).parse(await read(evidenceFile)),host,observedAt:Date.now()
+    ...z.record(z.string(),z.unknown()).parse(await read(evidenceFile)),host,observedAt:Date.now()
   });
   const signature = sign(null,Buffer.from(canonicalJson(["agentcontext-github-isolation-evidence-v3",evidence])),key).toString("base64url");
   console.log(JSON.stringify({ ...evidence,signature }));
