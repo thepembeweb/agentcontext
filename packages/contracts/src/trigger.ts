@@ -1,3 +1,4 @@
+import { TimestampDto } from "./timestamp";
 import { z } from "zod";
 import { triggerLimits, triggerStatuses, triggerReasons, occurrenceStatuses } from "@agentcontext/domain";
 import { LambdaMonitoringDto } from "./lambda-scout";
@@ -5,7 +6,7 @@ import { InvestigationInputDto } from "./investigation";
 import { ConnectorGrantTargetDto } from "./connector-governance";
 export const TriggerIdDto = z.string().regex(/^[A-Za-z0-9_-]{1,128}$/u);
 const revision = z.number().int().positive().safe();
-const instant = z.string().datetime();
+const instant = TimestampDto;
 export const IanaTimeZoneDto = z.string().min(1).max(80).refine(value => {
   try { new Intl.DateTimeFormat("en", { timeZone: value }); return !/^[+-]/u.test(value); } catch { return false; }
 });
@@ -27,7 +28,7 @@ const monitoringTrigger = TriggerBindingDto.extend({ schedule: TriggerScheduleDt
 export const InvestigationTriggerInputDto = TriggerBindingDto.extend({ schedule: TriggerScheduleDto, investigation: InvestigationInputDto.pick({ question: true }) });
 type TriggerRequest = (z.infer<typeof monitoringTrigger> & { investigation?: never }) |
   (z.infer<typeof InvestigationTriggerInputDto> & { monitoring?: never });
-export const TriggerInputDto: z.ZodType<TriggerRequest> = z.union([monitoringTrigger, InvestigationTriggerInputDto]);
+export const TriggerInputDto: z.ZodType<TriggerRequest, TriggerRequest> = z.union([monitoringTrigger, InvestigationTriggerInputDto]);
 export const TriggerDto = z.object({ id: TriggerIdDto, organisationId: TriggerIdDto, workspaceId: TriggerIdDto,
   generation: revision, ownerId: TriggerIdDto, principalId: TriggerIdDto, revision, version: revision, status: z.enum(triggerStatuses),
   reason: z.enum(triggerReasons).nullable(), createdAt: instant, updatedAt: instant, nextDue: instant.nullable(), lastOccurrence: instant.nullable(),

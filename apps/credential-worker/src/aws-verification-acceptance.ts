@@ -1,3 +1,4 @@
+import { TimestampDto } from "@agentcontext/contracts/timestamp";
 import { readFile } from "node:fs/promises";
 import { z } from "zod";
 import { apiContract, AwsSetupCreate, AwsSetupStatus } from "@agentcontext/contracts";
@@ -5,7 +6,7 @@ import { apiContract, AwsSetupCreate, AwsSetupStatus } from "@agentcontext/contr
 const manifest = AwsSetupCreate.pick({ accountId: true,enabledRegions: true }).extend({
   installationId: AwsSetupStatus.shape.id,expectedRevision: AwsSetupStatus.shape.setupRevision,
   expectedRoleArn: AwsSetupStatus.shape.expectedRoleArn,logFunctions: AwsSetupStatus.shape.logFunctions,
-  operationId: AwsSetupCreate.shape.operationId,origin: z.string().url(),expiresAt: z.string().datetime(),
+  operationId: AwsSetupCreate.shape.operationId,origin: z.string().url(),expiresAt: TimestampDto,
   dedicatedNonProductionAccount: z.literal(true),approveExternalIdControls: z.literal(true),revokeDisposableSession: z.literal(true)
 });
 const admission = z.object({ sessionToken: z.string().regex(/^[\w-]{43}$/u),csrfToken: z.string().regex(/^[\w-]{43}$/u) }).strict();

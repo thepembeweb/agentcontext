@@ -1,3 +1,4 @@
+import { OffsetTimestampDto } from "./timestamp";
 import { z } from "zod";
 import { atlassianOperationalBinding } from "./atlassian-onboarding";
 import { atlassianInstant, atlassianPage, atlassianPathId, atlassianSpace } from "./atlassian-verification";
@@ -20,7 +21,7 @@ const pageScope = z.discriminatedUnion("kind", [
 const base = { cloudId: atlassianPathId, trust: z.literal("untrusted-external") };
 export const confluenceCurrentPage = atlassianPage.extend({
   title: atlassianSpace.shape.name, parentId: atlassianPage.shape.parentId,
-  updatedAt: z.string().datetime({ offset: true }).nullable()
+  updatedAt: OffsetTimestampDto.nullable()
 });
 const listedPages = z.object({
   ...base, coverage: z.enum(["complete", "limited"]), pages: z.array(confluenceCurrentPage).max(confluenceReadLimits.results)

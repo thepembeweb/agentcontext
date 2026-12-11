@@ -18,7 +18,8 @@ type Rule = Assertion["rule"];
 export type ToolRef = Extract<Rule, { kind: "selected" }>["tool"];
 export const emptyTool = { id: "", version: 1 };
 export const toolKey = (tool: ToolRef) => tool.id + "@" + tool.version;
-const kinds = Array.from(AgentEvaluationRuleDto.innerType().optionsMap.keys()) as Rule["kind"][];
+const kinds = AgentEvaluationRuleDto.options.flatMap<Rule["kind"]>(({ shape: { kind } }) =>
+  "options" in kind ? [...kind.options] : [...kind.values]);
 
 export function Choice<T extends string>({
   label,
@@ -58,7 +59,7 @@ function newRule(kind: Rule["kind"]): Rule {
     case "approved-jira-issue":
       return { kind };
     case "failure-code":
-      return { kind, code: ExecutionFailureCodeDto.options[0] };
+      return { kind, code: ExecutionFailureCodeDto.enum.AGENT_UNAVAILABLE };
     case "selected":
     case "denied-before-issue":
       return { kind, tool: emptyTool };

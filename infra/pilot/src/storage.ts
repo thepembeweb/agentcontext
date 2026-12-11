@@ -10,6 +10,7 @@ export class PilotArtifacts extends Construct {
   readonly publish: iam.ManagedPolicy;
   readonly read: iam.ManagedPolicy;
   readonly cleanup: iam.ManagedPolicy;
+  private readonly executionPermissions: iam.PolicyStatement[];
 
   constructor(scope: Construct, config: PilotConfig, network: PilotNetwork) {
     super(scope, "Artifacts");
@@ -30,16 +31,12 @@ export class PilotArtifacts extends Construct {
     const read = new iam.PolicyStatement({ actions: ["s3:GetObject"], resources: [objectArn] });
     const put = new iam.PolicyStatement({ actions: ["s3:PutObject"], resources: [objectArn] });
     const remove = new iam.PolicyStatement({ actions: ["s3:DeleteObjectVersion"], resources: [objectArn] });
-    this.publish = new iam.ManagedPolicy(this, "Publish", { statements: [metadata, read, put] });
+    this.executionPermissions = [metadata, read, put];
+    this.publish = new iam.ManagedPolicy(this, "Publish", { statements: this.executionPermissions });
     this.read = new iam.ManagedPolicy(this, "Read", { statements: [metadata, read] });
     // Cleanup is an operator operation. ListBucket is needed to distinguish an absent object at HEAD.
     const inventory = new iam.PolicyStatement({ actions: ["s3:ListBucket"], resources: [this.bucket.bucketArn] });
     this.cleanup = new iam.ManagedPolicy(this, "Cleanup", { statements: [metadata, read, remove, inventory] });
-    for (const statement of [metadata, read, put, remove, inventory]) {
-      const transit = iam.PolicyStatement.fromJson(statement.toStatementJson());
-      transit.addAnyPrincipal();
-      network.permitS3(transit);
-    }
     network.permitS3(new iam.PolicyStatement({
       principals: [new iam.AnyPrincipal()], actions: ["s3:GetObject"],
       resources: [Stack.of(this).formatArn({
@@ -47,5 +44,14 @@ export class PilotArtifacts extends Construct {
         arnFormat: ArnFormat.SLASH_RESOURCE_NAME
       })]
     }));
+  }
+
+  permitExecution(network: PilotNetwork, role: iam.IRole) {
+    for (const statement of this.executionPermissions) {
+      const transit = iam.PolicyStatement.fromJson(statement.toStatementJson());
+      transit.addAnyPrincipal();
+      transit.addCondition("ArnEquals", { "aws:PrincipalArn": role.roleArn });
+      network.permitS3(transit);
+    }
   }
 }

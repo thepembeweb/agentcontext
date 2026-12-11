@@ -1,3 +1,4 @@
+import { TimestampDto } from "./timestamp";
 import { JiraTaskRequestDto } from "./jira-write";
 import { KnowledgeQuestionDto } from "./knowledge-assistant";
 import { InvestigationInputDto, TaskInvestigationInputDto } from "./investigation";
@@ -12,7 +13,7 @@ export * from "./execution-recovery";
 export * from "./tool-invocation";
 
 const identifier = z.string().min(1).max(128);
-const timestamp = z.string().datetime();
+const timestamp = TimestampDto;
 const uint = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const budgetDimension = z.object({
   limit: uint.nullable(), reserved: uint.nullable(), consumed: uint.nullable(), available: uint.nullable(),
@@ -50,7 +51,7 @@ export const BackgroundTaskExecutionDto = z.object({
   consentRevision: uint.positive()
 }).strict() satisfies z.ZodType<BackgroundTaskExecution>;
 
-export const ExecutionRecordDto = z.object({
+export const ExecutionRecordFields = z.strictObject({
   background: BackgroundTaskExecutionDto.optional(),
   trigger: z.object({ triggerId: identifier, version: uint.positive(), occurrenceId: identifier }).strict().optional(),
   id: identifier,
@@ -73,7 +74,8 @@ export const ExecutionRecordDto = z.object({
   simulationGeneration: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER),
   terminalOutcome: ExecutionTerminalOutcomeDto.nullable(),
   revision: z.number().int().min(1).max(Number.MAX_SAFE_INTEGER)
-}).strict().superRefine((record, ctx) => {
+});
+export const ExecutionRecordDto = ExecutionRecordFields.superRefine((record, ctx) => {
   const { background, trigger } = record;
   if (background && (!trigger || background.principalId === record.principalId ||
       trigger.triggerId !== taskTriggerId(background.taskId) || background.taskVersionId !== taskVersionId(background.taskId,trigger.version) ||

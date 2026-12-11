@@ -1,42 +1,11 @@
 import { once } from "node:events";
-import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { MongoInfrastructure, pilotMongoSettings, verifyFoundation } from "@agentcontext/adapters-mongodb";
+import { MongoInfrastructure, pilotMongoSettings, verifyFoundation, verifyPilotMongoIsolation } from "@agentcontext/adapters-mongodb";
 import { pilotBootstrapKeyReader } from "@agentcontext/adapters-secrets-manager";
-import { z } from "zod";
 import { composeStorage } from "./provider";
+import { verifyPilotVault } from "./pilot-vault";
 
-const reference = z.object({
-  arn: z.string().regex(/^arn:aws:secretsmanager:[a-z0-9-]+:\d{12}:secret:[A-Za-z0-9/_+=.@-]+$/u),
-  version: z.string().regex(/^[A-Za-z0-9-]{32,64}$/u)
-}).strict();
-const keyRef = reference.extend({ id: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/u) }).strict();
 const clock = { now: () => new Date() };
-
-async function checkVault(runtime: MongoInfrastructure, env: NodeJS.ProcessEnv, directory: string) {
-  const keys = z.array(keyRef).min(1).max(16).parse(JSON.parse(env.PILOT_VAULT_KEYS ?? "null"));
-  const receiptRef = reference.parse(JSON.parse(env.PILOT_RECEIPT_KEY ?? "null"));
-  const ids = new Set(keys.map(key => key.id));
-  const active = env.SECRET_ACTIVE_KEY_ID;
-  if (!active || !ids.has(active) || ids.size !== keys.length || !env.AWS_REGION) throw new Error("Invalid pilot keyring");
-  const reader = pilotBootstrapKeyReader(env.AWS_REGION);
-  const mount: NodeJS.ProcessEnv = {
-    ...env, SECRET_KEY_DIRECTORY: directory, SECRET_RETAINED_KEY_IDS: [...ids].filter(id => id !== active).join(",")
-  };
-  if (ids.size === 1) delete mount.SECRET_RETAINED_KEY_IDS;
-  try {
-    for (const entry of keys) {
-      const key = await reader.read(entry);
-      try { await writeFile(join(directory, entry.id), key, { mode: 0o600, flag: "wx" }); }
-      finally { key.fill(0); }
-    }
-    const receipt = await reader.read(receiptRef);
-    try { await (await composeStorage(runtime, mount, clock, receipt)).status(); }
-    finally { receipt.fill(0); }
-  } finally { reader.close(); }
-}
 
 async function main() {
   const env = process.env;
@@ -50,14 +19,19 @@ async function main() {
   try {
     const runtime = await MongoInfrastructure.open(pilotMongoSettings(env));
     try {
+      const provider = env.SECRET_MANAGEMENT_PROVIDER;
+      if (provider !== "aws-secrets-manager" && provider !== "mongodb") throw new Error("Explicit pilot provider required");
+      await verifyPilotMongoIsolation(runtime.db, { workload: "credential", provider,
+        expectedUsername: env.MONGODB_EXPECTED_USERNAME });
       await verifyFoundation(runtime.db);
-      if (env.SECRET_MANAGEMENT_PROVIDER === "aws-secrets-manager") {
+      if (provider === "aws-secrets-manager") {
         await (await composeStorage(runtime, env, clock)).status();
-      } else if (env.SECRET_MANAGEMENT_PROVIDER === "mongodb") {
-        const directory = await mkdtemp(join(tmpdir(), "pilot-keys-"));
-        try { await checkVault(runtime, env, directory); }
-        finally { await rm(directory, { recursive: true }); }
-      } else throw new Error("Explicit pilot provider required");
+      } else {
+        if (!env.AWS_REGION) throw new Error("Missing pilot region");
+        const reader = pilotBootstrapKeyReader(env.AWS_REGION);
+        try { await verifyPilotVault(runtime.db, env, reader.read, stop.signal); }
+        finally { reader.close(); }
+      }
 
       if (stop.signal.aborted) return;
       const server = createServer((request, response) => {

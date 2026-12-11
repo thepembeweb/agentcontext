@@ -1,0 +1,22 @@
+# ADR 010 — Private Fargate workload authentication
+
+Status: Proposed. Owner and independent security approval are required before implementing the transport.
+
+The M6.9e-P02 Unix socket binds a local peer to a protected process in the accepted fixture. Independently scheduled Fargate tasks have separate mount and network namespaces. The fixture's boot nonce, timing-safe capability check, exact request identity, bounded messages and cancellation provide application controls that can be reused after transport authentication. The existing internal ALB certificate authenticates ingress and supplies no protected caller identity. Keep the credential process on loopback readiness with no service-discovery registration, inbound security-group rule or dispatch listener until approval.
+
+## Options for review
+
+| Option | Identity and trust | Operating implications |
+| --- | --- | --- |
+| Application mTLS with dedicated short-lived identities | Independently provision distinct API or execution client identities and a credential server identity. Apply two-way identity checks and bind the verified public-key identities to workload and deployment. | A new PKI owner must approve trust roots, private-key delivery, issuance, rotation, overlap, revocation and discovery. An existing approved CA could avoid new CA charges. |
+| ECS Service Connect TLS with application workload proofs | ECS-managed encryption and certificate rotation can mediate discovery and private transport. Require independent evidence of what identity the receiving application can authenticate and bind to the deployment. Add application-level workload proof where necessary. | Requires Cloud Map, an ECS TLS role, Private CA, per-certificate issuance and managed proxy capacity. A general-purpose CA is listed at $400/month and a short-lived CA at $50/month, plus issuance and applicable service charges. Confirm current regional pricing and certificate compatibility. |
+| IAM-authenticated private managed broker | A private service could verify SigV4 caller identity, endpoint and stage, with distinct roles for bounded operations and a protected receiver. | Adds a service and networking dependency, per-request costs and operational complexity. A queued variant also needs canonical idempotency, stateful replay checks, cancellation and unknown-outcome handling. |
+| Existing ALB, shared bearer or Unix socket | An ALB server certificate or a bearer does not independently prove which workload is calling. The local socket has no cross-task reachability. | Keep these out of the transport decision until the required independent identities and trust provisioning exist. |
+
+[AWS Service Connect TLS](https://docs.aws.amazon.com/AmazonECS/latest/developerguide/service-connect-tls.html) · [AWS Private CA pricing](https://aws.amazon.com/private-ca/pricing/)
+
+## Required receiver authorization
+
+The receiver needs an allowlist per caller, deployment and operation. A request must carry current principal and session proof, workspace and organisation, installation and enrollment, exact credential version, approved resource, and approval or explicit background consent. Bind the proof and the request to the authenticated parties, the credential worker boot nonce, the canonical execution or approval identity and a short deadline. Independently reload current authority immediately before each provider dispatch. Verify that ordinary database identities cannot mint credential-workload session proof or write the authoritative approval and workspace records it relies on. Reuse the separated issuer and authority fencing patterns from M6.9e-P02. Reuse the existing canonical reservation, attempt, fencing and withdrawal rules. Failed or ambiguous acknowledgements retain their existing unknown-outcome semantics. Cancellation must fence further effects even when the caller disconnects.
+
+Independent review must exercise invalid and missing authentication, wrong sender and receiver, wrong deployment and work scope, stale boot nonce and restart, expiry and replay, oversize and unknown operations, unauthorized or revoked connector and workspace, cross-workspace requests, concurrency, disconnection and sanitized failure. Record checks against actual deployed identities, including compromised ordinary orchestration with valid workload authentication. Keep protected material and raw connector responses in the credential workload.

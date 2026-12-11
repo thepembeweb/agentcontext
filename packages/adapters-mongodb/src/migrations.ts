@@ -1,3 +1,4 @@
+import { TimestampDto } from "@agentcontext/contracts/timestamp";
 import { materialView,metadataPipeline } from "./secret-format";
 import { credentialIndexes } from "./credential-schema";
 import { taskDeliveryIndexes, taskIndexes } from "./task-schema";
@@ -162,7 +163,7 @@ export const validateRecords = (db: Db) => safe(async () => {
 });
 
 const control = z.object({ _id: z.literal("registry"), schemaVersion: z.literal(1), revision,
-  applied: z.array(z.object({ version: revision, id: z.string(), checksum: z.string(), appliedAt: z.string().datetime() }).strict()),
+  applied: z.array(z.object({ version: revision, id: z.string(), checksum: z.string(), appliedAt: TimestampDto }).strict()),
   outcome: z.enum(["pending","applied","failed"]) }).strict();
 function registry(db: Db) { return db.collection<z.infer<typeof control>>("schema_control"); }
 async function readRegistry(db: Db | TransactionContext) {

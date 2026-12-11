@@ -134,7 +134,7 @@ export class GitHubTransport {
   constructor(private readonly send: GitHubFetch, private readonly clock: Clock,
     private readonly reservePhysicalRequest?: () => void) {}
 
-  async request<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, request: RequestOptions, authority: VerificationAuthority) {
+  async request<T>(schema: z.ZodType<T>, request: RequestOptions, authority: VerificationAuthority) {
     const url = new URL(request.path, origin);
     if (url.origin !== origin || url.username || url.password || url.search || url.hash) {
       throw new GitHubFailure("invalid-configuration");

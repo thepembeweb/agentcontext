@@ -1,3 +1,4 @@
+import { TimestampDto } from "@agentcontext/contracts/timestamp";
 import { z } from "zod";
 import { KnowledgeChunkDto } from "@agentcontext/contracts";
 import { embeddingV1,embeddingProfiles, validVector } from "@agentcontext/domain";
@@ -7,14 +8,14 @@ const integer = z.number().int().nonnegative().safe();
 const header = z.object({ schemaVersion: z.literal(1),organisationId: id,workspaceId: id,id,revision: integer.positive() }).strict();
 const binding = header.extend({ documentId: id,revisionId: id,publicationId: id,collectionId: id });
 export const retrievalSchemas = {
-  retrieval_serving: header.extend({ embedding: id,chunking: id,activationId: hash,changedAt: z.string().datetime() }),
+  retrieval_serving: header.extend({ embedding: id,chunking: id,activationId: hash,changedAt: TimestampDto }),
   retrieval_migrations: header.extend({ source: hash,targetEmbedding: id,targetChunking: id,fromActivation: hash,
     members: z.array(z.object({ documentId: id,revisionId: id,publicationId: id,generationId: hash }).strict()).max(128),
-    previousDependency: integer,originalActor: id,createdAt: z.string().datetime(),activatedAt: z.string().datetime().nullable(),activatedBy: id.nullable(),
+    previousDependency: integer,originalActor: id,createdAt: TimestampDto,activatedAt: TimestampDto.nullable(),activatedBy: id.nullable(),
     replacements: z.array(hash).max(128) }),
-  retrieval_profiles: header.extend({ definition: z.string().max(8192), createdAt: z.string().datetime() }),
+  retrieval_profiles: header.extend({ definition: z.string().max(8192), createdAt: TimestampDto }),
   retrieval_generations: binding.extend({ manifest: z.array(hash).max(1000), manifestHash: hash, contentHash: hash,
-    chunking: id,embedding: id, previous: hash.nullable(), previousRevision: id.nullable(),createdAt: z.string().datetime(),
+    chunking: id,embedding: id, previous: hash.nullable(), previousRevision: id.nullable(),createdAt: TimestampDto,
     status: z.enum(["building","waiting","active","retained","failed"]),failure: id.nullable(),reservedMicroUsd: integer }),
   retrieval_active: header.extend({ generationId: hash }),
   retrieval_chunks: header.extend({ value: KnowledgeChunkDto }),
@@ -26,9 +27,9 @@ export const retrievalSchemas = {
       !row.compactVector && validVector(row.vector,embeddingV1.dimensions) : row.embeddingProfile === embeddingProfiles.compact.version &&
       !row.vector && validVector(row.compactVector,embeddingProfiles.compact.dimensions)),
   retrieval_operations: header.extend({ generationId: hash.nullable(),principalId: id,kind: z.enum(["document-embedding","query-embedding","rerank"]),
-    sessionId: id,issueDigest: hash,originalId: hash.nullable(),recoveredBy: id.nullable(),recoverySessionId: id.nullable(),recoveredAt: z.string().datetime().nullable(),
-    expiresAt: z.string().datetime(),model: id,billingUnit: id,microUsdPerMillion: integer,
-    inputs: z.array(hash).max(33),profile: id,pricing: id,issuedAt: z.string().datetime(),reservedMicroUsd: integer,
+    sessionId: id,issueDigest: hash,originalId: hash.nullable(),recoveredBy: id.nullable(),recoverySessionId: id.nullable(),recoveredAt: TimestampDto.nullable(),
+    expiresAt: TimestampDto,model: id,billingUnit: id,microUsdPerMillion: integer,
+    inputs: z.array(hash).max(33),profile: id,pricing: id,issuedAt: TimestampDto,reservedMicroUsd: integer,
     tokens: integer.nullable(),estimatedMicroUsd: integer.nullable(),outputHash: hash.nullable(),state: z.enum(["issued","settled","unknown"]) })
 };
 export const retrievalIndexes = [

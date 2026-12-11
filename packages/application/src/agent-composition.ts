@@ -20,9 +20,11 @@ export class InvalidCompositionError extends PlatformInvalidInputError {
   }
 }
 
+const issuePath = (path: readonly PropertyKey[]) => path.filter(key => typeof key !== "symbol");
+
 type CompositionParser<T> = {
   safeParse: (input: unknown) => { success: true; data: T } |
-    { success: false; error: { issues: readonly Pick<CompositionIssue, "path" | "message">[] } };
+    { success: false; error: { issues: readonly { path: readonly PropertyKey[]; message: string }[] } };
 };
 
 interface ValidatorDependencies {
@@ -137,7 +139,7 @@ export class CompositionValidator {
   }> {
     const parsed = this.deps.schema.safeParse(input);
     if (!parsed.success) {
-      throw new InvalidCompositionError(parsed.error.issues.map(({ path, message }) => ({ code: "invalid_input", path, message })));
+      throw new InvalidCompositionError(parsed.error.issues.map(({ path, message }) => ({ code: "invalid_input", path: issuePath(path), message })));
     }
     const composition = parsed.data;
     const { repository, catalogSchemas } = this.deps;
@@ -149,7 +151,7 @@ export class CompositionValidator {
       const result = schema.safeParse(value);
       if (result.success) return result.data;
       for (const problem of result.error.issues) {
-        issue("invalid_input", [...path, ...problem.path], "Invalid catalog metadata");
+        issue("invalid_input", [...path, ...issuePath(problem.path)], "Invalid catalog metadata");
       }
       return null;
     };

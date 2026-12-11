@@ -1,3 +1,4 @@
+import { TimestampDto } from "./timestamp";
 import { z } from "zod";
 import { connectorOwnership } from "./knowledge-resources";
 import { AwsSetupCreate, AwsSetupRevision } from "./aws-connector";
@@ -42,6 +43,6 @@ export const githubSetupStatus = githubSetupVersion.extend({
   authentication: z.enum(["github-installation","github-fine-grained-token"]), accountId: githubId,
   installationId: githubId.nullable(), selected: githubRepositoryIds,
   progress: z.enum(["awaiting_material","awaiting_callback","selecting","verified_inactive","enrolled","activated","reverification_required","disabled"]),
-  createdAt: z.string().datetime(), updatedAt: z.string().datetime()
+  createdAt: TimestampDto, updatedAt: TimestampDto
 });
 export type GitHubSetupStatus = z.infer<typeof githubSetupStatus>;

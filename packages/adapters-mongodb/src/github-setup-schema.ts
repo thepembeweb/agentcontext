@@ -1,3 +1,4 @@
+import { TimestampDto } from "@agentcontext/contracts/timestamp";
 import { githubConnection, githubRepositoryIds, githubSetupStatus } from "@agentcontext/contracts/github-setup";
 import { digest, internalId, reference, storageCommand, versionReference, type CredentialBinding } from "@agentcontext/credential-management";
 import { z } from "zod";
@@ -10,7 +11,7 @@ const authorityBinding = z.object({
   workspace: z.object({ authorityRevision: revision, dependencyRevision: revision }).strict().nullable()
 }).strict();
 export type GitHubAuthorityBinding = z.infer<typeof authorityBinding>;
-const timestamp = z.string().datetime();
+const timestamp = TimestampDto;
 const callback = z.object({ hash: digest, principalId: internalId, sessionId: internalId,
   revision, expiresAt: z.number().int().positive().safe(), consumedAt: timestamp.nullable() }).strict();
 const retainedScope = z.array(z.object({

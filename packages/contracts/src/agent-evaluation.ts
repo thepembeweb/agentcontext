@@ -1,3 +1,4 @@
+import { TimestampDto } from "./timestamp";
 import { z } from "zod";
 import { comparisonModes, referenceOrigins, agentComparisonChanges, approvalStatuses, evaluationMeasures, evaluationObservations, evaluationReasons, evaluationVerdicts,
   inspectJson, qualityMetrics, taskOutcomes, type AgentDatasetInput, type AgentEvaluationRun } from "@agentcontext/domain";
@@ -52,7 +53,7 @@ const guarded = (v: unknown) => inspectJson(v, 65536, { content: true }) === "al
 export const AgentDatasetInputDto = dataset.refine(guarded) satisfies z.ZodType<AgentDatasetInput>;
 export const AgentDatasetVersionInputDto = dataset.extend({ expectedVersion: revision }).refine(guarded);
 export const AgentDatasetDto = dataset.extend({ id, version: revision, organisationId: id, workspaceId: id, generation: revision,
-  createdBy: id, createdAt: z.string().datetime() });
+  createdBy: id, createdAt: TimestampDto });
 export const AgentEvalSubmitDto = z.object({ datasetId: id, datasetVersion: revision, caseId: id, executionId: id, idempotencyKey: id }).strict();
 export const AgentJudgeReplyDto = z.object({ method: z.literal("scripted-judge"), simulated: z.literal(true),
   metric: z.enum(qualityMetrics), rubric: ref, judgeVersion: id, score: score.nullable(),
@@ -60,10 +61,10 @@ export const AgentJudgeReplyDto = z.object({ method: z.literal("scripted-judge")
 const verdict = z.enum(evaluationVerdicts);
 const digest = z.string().regex(/^[a-f0-9]{64}$/u);
 export const AgentEvalRunDto = AgentEvalSubmitDto.omit({ idempotencyKey: true }).extend({
-  id, createdBy: id, completedAt: z.string().datetime(), status: z.literal("completed"), evaluatorVersion: revision,
+  id, createdBy: id, completedAt: TimestampDto, status: z.literal("completed"), evaluatorVersion: revision,
   caseDigest: digest, judgeVersion: id, window: z.object({ snapshotId: TraceCursorDto, executionId: id, organisationId: id,
     workspaceId: id, generation: revision, profile: ref, profileVersionId: id, graph: ref, model: ModelConfigurationDto,
-    skills: AgentCompositionDto.innerType().shape.skills.optional(), limits: RequestedExecutionLimitsDto.optional(), inputDigest: digest.optional(),
+    skills: AgentCompositionDto.shape.skills.optional(), limits: RequestedExecutionLimitsDto.optional(), inputDigest: digest.optional(),
     configurationDigest: digest, mode: z.enum(["simulated-graph","browser-replay"]), floor: count, head: count, status: ExecutionStatusDto,
     revision, failureCode: ExecutionFailureCodeDto.nullable(), budget: ExecutionBudgetDto, observationLoss: z.boolean(), completeness: TracePageDto.shape.completeness, ledgerComplete: z.boolean(),
     available: z.boolean(), retainedCounts: TracePageDto.shape.retainedCounts, taskOutcome: z.enum(taskOutcomes).nullable(),
@@ -71,7 +72,7 @@ export const AgentEvalRunDto = AgentEvalSubmitDto.omit({ idempotencyKey: true })
       logicalInvocations: count.nullable(), admittedAttempts: count.nullable(), jiraEntries: count.nullable(), jiraEffects: count.nullable() }).strict()
   }).strict(), results: z.array(z.object({ id, required: z.boolean(), verdict, reason: z.enum(evaluationReasons),
     method: z.enum(["deterministic","scripted-judge"]), simulated: z.boolean(), score: score.nullable(), evidence: z.array(z.string().max(640)).max(16),
-    receipt: z.object({ approvalId: id, attemptId: id.nullable(), resolvedAt: z.string().datetime().nullable(), consumedAt: z.string().datetime().nullable() }).strict().optional()
+    receipt: z.object({ approvalId: id, attemptId: id.nullable(), resolvedAt: TimestampDto.nullable(), consumedAt: TimestampDto.nullable() }).strict().optional()
   }).strict()).min(1).max(32),
   verdict, counts: z.object({ pass: count, fail: count, indeterminate: count, "not-evaluated": count }).strict(),
   quality: z.object({ measured: count, selected: count, harmonicMean: score.nullable() }).strict()

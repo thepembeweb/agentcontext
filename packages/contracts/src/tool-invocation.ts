@@ -1,3 +1,4 @@
+import { TimestampDto } from "./timestamp";
 import { z } from "zod";
 import { ToolSideEffects } from "@agentcontext/domain";
 import {
@@ -12,7 +13,7 @@ import { ModelCallIdDto, ToolArgumentsDto } from "./model-gateway";
 const id = z.string().min(1).max(128);
 const count = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
 const positive = count.min(1);
-const timestamp = z.string().datetime();
+const timestamp = TimestampDto;
 const reference = z.string().min(1).max(256).regex(/^[A-Za-z0-9][A-Za-z0-9_.:/-]*$/u);
 const occurrence = z.object({ namespace: CheckpointNamespaceDto, nodeId: id, occurrence: id, ordinal: count }).strict();
 const resourceTuple = z.object({ id: z.string().min(1).max(1024), region: id.optional() }).strict();

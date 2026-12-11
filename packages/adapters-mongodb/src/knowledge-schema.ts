@@ -1,3 +1,4 @@
+import { TimestampDto } from "@agentcontext/contracts/timestamp";
 import { z } from "zod";
 import { ClaimDto, DocumentRevisionDto, EvaluationCaseDto, EvaluationDatasetDto, EvaluationRunDto, EvidenceDto,
   IngestionJobDto, IngestionOutputDto, KnowledgeChunkDto, KnowledgeCollectionDto, KnowledgeDocumentDto,
@@ -46,11 +47,11 @@ export const knowledgeSchemas = {
   knowledge_reviews: row(PublicationReviewDto.omit({ approvals: true })).extend({
     authorization: z.object({ id, reviewerId: id, issuerId: id, purpose: z.literal("publication-review"),
       binding: z.string().regex(/^[a-f0-9]{64}$/u), entitlementId: id, entitlementVersion: positive,
-      issuedAt: z.string().datetime(), expiresAt: z.string().datetime(), revokedAt: z.string().datetime().nullable()
+      issuedAt: TimestampDto, expiresAt: TimestampDto, revokedAt: TimestampDto.nullable()
     }).strict().optional()
   }),
   knowledge_approvals: row(approval).extend({ reviewId: id, ordinal, auditId: id, authorityRevision: positive,
-    dependencyRevision: positive, validUntil: z.number().int().safe().nullable(), invalidatedAt: z.string().datetime().nullable(),
+    dependencyRevision: positive, validUntil: z.number().int().safe().nullable(), invalidatedAt: TimestampDto.nullable(),
     scope: KnowledgeDocumentDto.pick({ collectionId: true,sourceNote: true,refinerySource: true }) }),
   knowledge_publications: row(PublicationDto).extend({ title: KnowledgeDocumentDto.shape.title }),
   knowledge_generations: header.extend({ publicationId: id, revisionId: id, attempt: positive, count: ordinal,

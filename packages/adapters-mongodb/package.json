@@ -26,8 +26,8 @@
     "@agentcontext/contracts": "workspace:*",
     "@agentcontext/domain": "workspace:*",
     "@agentcontext/ports": "workspace:*",
-    "mongodb": "6.21.0",
-    "zod": "3.25.76"
+    "mongodb": "7.9.0",
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@agentcontext/adapters-mock": "workspace:*",

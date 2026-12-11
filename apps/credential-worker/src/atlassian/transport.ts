@@ -386,7 +386,7 @@ export class AtlassianTransport {
     }
   }
 
-  async finish<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, projection: unknown): Promise<T> {
+  async finish<T>(schema: z.ZodType<T>, projection: unknown): Promise<T> {
     const result = schema.safeParse(projection);
     if (!result.success || JSON.stringify(result.data).includes(this.token)) {
       throw new AtlassianFailure("malformed-response");
@@ -397,7 +397,7 @@ export class AtlassianTransport {
     return result.data;
   }
 
-  async read<T>(operation: Request, schema: z.ZodType<T, z.ZodTypeDef, unknown>, inaccessible: AtlassianFailureCode):
+  async read<T>(operation: Request, schema: z.ZodType<T>, inaccessible: AtlassianFailureCode):
     Promise<{ data: T; link: string | null }> {
     const parsed = request.safeParse(operation);
     if (!parsed.success) throw new AtlassianFailure("invalid-configuration");

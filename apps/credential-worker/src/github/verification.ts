@@ -1,3 +1,4 @@
+import { OffsetTimestampDto } from "@agentcontext/contracts/timestamp";
 import { githubRepositoryIds, githubPage as discoveryPage } from "@agentcontext/contracts/github-setup";
 import type { ConnectorTarget } from "@agentcontext/domain";
 import type { Clock } from "@agentcontext/ports";
@@ -17,7 +18,7 @@ const installation = z.object({
   account,
   target_id: githubId,
   target_type: z.enum(["User", "Organization"]),
-  suspended_at: z.string().datetime({ offset: true }).nullable(),
+  suspended_at: OffsetTimestampDto.nullable(),
   permissions: z.object({ metadata: z.literal("read"), contents: z.enum(["read", "write"]).optional() })
 });
 const grantedPermissions = z.object({
@@ -26,7 +27,7 @@ const grantedPermissions = z.object({
 }).strict();
 const installationAccess = z.object({
   token: z.string().regex(/^ghs_[A-Za-z0-9_.-]{16,4092}$/u),
-  expires_at: z.string().datetime({ offset: true }),
+  expires_at: OffsetTimestampDto,
   permissions: grantedPermissions
 });
 const scopedInstallationAccess = installationAccess.extend({
@@ -45,7 +46,7 @@ export const repository = z.object({
   archived: z.boolean(),
   disabled: z.boolean().optional(),
   description: z.string().max(4096).nullable().optional(),
-  updated_at: z.string().datetime({ offset: true }).optional()
+  updated_at: OffsetTimestampDto.optional()
 }).refine(repo => repo.visibility !== "private" || repo.private !== false).transform(repo => ({
   id: repo.id,
   owner: repo.owner.login,

@@ -11,22 +11,23 @@ import { versionReference,SecretFailure } from "@agentcontext/credential-managem
 import { configureVault,mongoAdministration,mongoInspection,mongoResolution,mongoRetirement,mongoKeyMaintenance,loadKeyring } from "../src/secret-provider";
 import { MongoInfrastructure } from "../src/connection";
 import { awsAcceptanceRoles, secretRoles } from "../src/secret-roles";
+import { pilotMongoRole, verifyPilotMongoIsolation } from "../src/pilot-roles";
 import { githubAcceptanceRoles,verifyGitHubAcceptanceDatabaseRoles } from "../src/github-acceptance-roles";
 import { githubAcceptanceFenceRecords,githubIamFenceCollection } from "../src/github-iam-fence";
 import { IamState } from "../src/iam-state";
 import { runTransaction,type TransactionContext } from "../src/transaction";
-import { applyMigrations } from "../src/migrations";
+import { applyMigrations, verifyFoundation } from "../src/migrations";
 
 const image = "mongo:8.0.16", namespace = "ac-vault-"+randomUUID(),dbName = "synthetic";
 const directory = await mkdtemp(join(tmpdir(),namespace)),password = randomBytes(32).toString("hex");
-const keyFile = join(directory,"fixture-v1"),workloadFile = join(directory,"workload-fixture");
+const keyFile = join(directory,"fixture-v1"),workloadFile = join(directory,"workload-fixture"),caFile = join(directory,"mongodb-ca.pem");
 const clients: MongoClient[] = [];
 const runtimes: MongoInfrastructure[] = [];
 const actionUid = process.getuid?.() || 10001;
 const orchestrationUid = actionUid === 10002 ? 10003 : 10002;
 const docker = (...args: string[]) => execFileSync("docker",args,{ encoding: "utf8",env: { ...process.env,MONGO_INITDB_ROOT_PASSWORD: password },stdio: ["ignore","pipe","pipe"],windowsHide: true }).trim();
 let network = false,server = false,stage = "bootstrap";
-async function probe(role: "action" | "orchestration" | "recovery",userPassword: string,ref: ReturnType<typeof versionReference>) {
+async function probe(role: "action" | "orchestration" | "recovery" | "api" | "publisher" | "execution",userPassword: string,ref: ReturnType<typeof versionReference>) {
   const action = role === "action";
   const args = ["run","--rm","-i","--network",namespace,"--cap-drop","ALL","--security-opt","no-new-privileges",
     "--user",action ? actionUid+":"+actionUid : orchestrationUid+":"+orchestrationUid,"--env","HOME=/tmp","--env","MONGOSH_DISABLE_TELEMETRY=1",
@@ -44,7 +45,9 @@ async function probe(role: "action" | "orchestration" | "recovery",userPassword:
     const key="/run/vault/fixture-v1"; const workload="/run/aws/workload-fixture"; const filter=${JSON.stringify(ref)};
     if (fs.existsSync("/var/run/docker.sock") || Object.keys(process.env).some(k=>/KEY_DIRECTORY|RECEIPT_KEY|MONGO_INITDB/.test(k))) quit(10);
     ${action ? 'if (fs.readFileSync(key).length!==32 || fs.readFileSync(workload).length!==32 || !d.secret_material.findOne(filter)) quit(11);' :
-      `if(fs.existsSync(key) || fs.existsSync(workload)) quit(12); if(!${role === "recovery" ? "d.secret_material_metadata.findOne(filter)" : "d.workspace_modes.findOne({})"}) quit(13);
+      `if(fs.existsSync(key) || fs.existsSync(workload)) quit(12);
+      ${role === "publisher" ? "d.exec_records.findOne({}); d.exec_outbox.findOne({});" :
+        `if(!${role === "recovery" ? "d.secret_material_metadata.findOne(filter)" : "d.workspace_modes.findOne({})"}) quit(13);`}
       try { d.secret_material.findOne(filter); quit(14); } catch(e) { if(e.code!==13) quit(15); }`}
     print("scope-check-passed");`);
   assert.equal(await closed,0,role+" workload probe");
@@ -59,13 +62,19 @@ try {
   docker("run","-d","--rm","--network",namespace,"--name",namespace,"-p","127.0.0.1::27017",
     "--tmpfs","/data/db","--tmpfs","/data/configdb",
     "-e","MONGO_INITDB_ROOT_USERNAME=fixture","-e","MONGO_INITDB_ROOT_PASSWORD","--entrypoint","bash",image,"-ec",
-    "umask 077; openssl rand -base64 512 >/tmp/rs-key; chown mongodb:mongodb /tmp/rs-key; exec docker-entrypoint.sh mongod --bind_ip_all --replSet isolation --keyFile /tmp/rs-key");
+    "umask 077; openssl rand -base64 512 >/tmp/rs-key; " +
+    "openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj /CN=synthetic-mongodb -addext subjectAltName=IP:127.0.0.1 " +
+    "-keyout /tmp/tls-key.pem -out /tmp/tls-ca.pem 2>/dev/null; " +
+    "cat /tmp/tls-key.pem /tmp/tls-ca.pem >/tmp/tls-server.pem; rm /tmp/tls-key.pem; " +
+    "chown mongodb:mongodb /tmp/rs-key /tmp/tls-server.pem /tmp/tls-ca.pem; " +
+    "exec docker-entrypoint.sh mongod --bind_ip_all --replSet isolation --keyFile /tmp/rs-key --tlsMode allowTLS " +
+    "--tlsCertificateKeyFile /tmp/tls-server.pem --tlsCAFile /tmp/tls-ca.pem --tlsAllowConnectionsWithoutCertificates");
   server = true;
   const port = docker("port",namespace,"27017/tcp").match(/^127\.0\.0\.1:(\d+)$/u)?.[1];
   assert.ok(port);
-  const connect = (user: string,pwd: string,authDb: string) => {
+  const connect = (user: string,pwd: string,authDb: string,tls?: { tls: true; tlsCAFile?: string }) => {
     const client = new MongoClient("mongodb://127.0.0.1:"+port,{ directConnection: true,auth: { username: user,password: pwd },authSource: authDb,
-      serverSelectionTimeoutMS: 1000 });
+      serverSelectionTimeoutMS: 1000,...tls });
     clients.push(client); return client.db(dbName);
   };
   stage = "admin-authentication";
@@ -153,6 +162,117 @@ try {
   await probe("orchestration",passwords.get("orchestration")!,ref);
   stage = "recovery-container";
   await probe("recovery",passwords.get("recovery")!,ref);
+  stage = "pilot-roles";
+  await writeFile(caFile,docker("exec",namespace,"cat","/tmp/tls-ca.pem")+"\n",{ flag: "wx",mode: 0o600 });
+  const provision = async (profile: Parameters<typeof pilotMongoRole>[1], username: string) => {
+    const policy = pilotMongoRole(dbName, profile);
+    await admin.command({ createRole: policy.role, privileges: policy.privileges, roles: [] });
+    const pwd = randomBytes(32).toString("hex");
+    await admin.command({ createUser: username, pwd, roles: [policy.role] });
+    return { username, policy, profile, pwd, db: connect(username,pwd,dbName) };
+  };
+  const verify = (identity: Awaited<ReturnType<typeof provision>>, db = identity.db) =>
+    verifyPilotMongoIsolation(db, { ...identity.profile, expectedUsername: identity.username });
+  const [api, publisher, execution] = await Promise.all([
+    provision({ workload: "api" }, "api"),
+    provision({ workload: "publisher" }, "publisher"),
+    provision({ workload: "execution" }, "execution")
+  ]);
+  for (const [index, identity] of [api,publisher,execution].entries()) {
+    stage = "ISO-R0" + (index + 1);
+    await verify(identity);
+    await verifyFoundation(identity.db);
+    for (const collection of ["secret_material","secret_vault","secret_vault_fence","secret_material_metadata"]) {
+      await assert.rejects(identity.db.collection(collection).findOne({}),{ code: 13 });
+      await assert.rejects(identity.db.collection(collection).updateOne({},{ $set: { changed: true } }),{ code: 13 });
+    }
+    await assert.rejects(identity.db.collection("connector_credential_operations").insertOne({}),{ code: 13 });
+    const role = identity.profile.workload;
+    assert.ok(role !== "credential");
+    await probe(role,identity.pwd,ref);
+    stage = "ISO-R23";
+    await verify(identity, connect(identity.username,identity.pwd,dbName,{ tls: true,tlsCAFile: caFile }));
+    stage = "ISO-R24";
+    await assert.rejects(connect(identity.username,identity.pwd,dbName,{ tls: true }).command({ ping: 1 }),{
+      name: "MongoServerSelectionError"
+    });
+  }
+  stage = "ISO-R04";
+  const mongoPilot = await provision({ workload: "credential", provider: "mongodb" }, "credential-mongo-readiness");
+  await verify(mongoPilot);
+  assert.ok(await mongoPilot.db.collection("secret_material").findOne(ref));
+  stage = "ISO-R21";
+  await assert.rejects(mongoPilot.db.client.db("unrelated").collection("secret_material").findOne(ref),{ code: 13 });
+  for (const [id, configured, presented] of [
+    ["ISO-R06",execution,api], ["ISO-R07",api,execution], ["ISO-R08",execution,publisher], ["ISO-R09",api,mongoPilot]
+  ] as const) {
+    stage = id;
+    await assert.rejects(verify(configured,presented.db), /Unexpected pilot MongoDB identity/u);
+  }
+
+  const grant = (collection: string, ...actions: string[]) => ({ resource: { db: dbName,collection },actions });
+  const variant = async (id: string, identity: typeof api, privileges: typeof api.policy.privileges,
+    roles: string[] = [], expected = /Unsafe pilot MongoDB privileges/u) => {
+    stage = id;
+    await admin.command({ updateRole: identity.policy.role, privileges, roles });
+    try {
+      await assert.rejects(verify(identity), error => {
+        if (error instanceof Error && expected.test(error.message)) return true;
+        if (error instanceof Error && /^(Unsafe|Unexpected|Incomplete).*pilot MongoDB/u.test(error.message)) {
+          console.error(id, error.message);
+        }
+        return false;
+      });
+    }
+    finally {
+      await admin.command({ updateRole: identity.policy.role, privileges: identity.policy.privileges, roles: [] });
+    }
+  };
+  await variant("ISO-R10",execution,[...execution.policy.privileges,grant("iam_credentials","update")]);
+  // ISO-R11 is owner-deferred for update, which is required by change-password and reset-password.
+  stage = "ISO-R11 approved API update";
+  await api.db.collection("iam_credentials").updateOne({ userId: "absent-fixture-user" }, { $inc: { credentialVersion: 1 } });
+  await variant("ISO-R11 excess API action",api,[...api.policy.privileges,grant("iam_credentials","remove")]);
+  await variant("ISO-R12",publisher,[...publisher.policy.privileges,grant("iam_workspaces","find")]);
+  await variant("ISO-R13",publisher,publisher.policy.privileges,["readWrite"]);
+  await admin.command({ createRole: "custom-overprivileged", privileges: [grant("iam_credentials","update")], roles: [] });
+  await variant("ISO-R14",execution,execution.policy.privileges,["custom-overprivileged"]);
+  await admin.command({ createRole: "custom-redundant", privileges: [grant("exec_records","find")], roles: [] });
+  await variant("Inherited role with redundant permissions",publisher,publisher.policy.privileges,
+    ["custom-redundant"], /Unexpected pilot MongoDB role/u);
+  await variant("ISO-R15",publisher,[...publisher.policy.privileges,grant("","find")]);
+
+  const adminDb = admin.client.db("admin");
+  for (const [id, privilege] of [
+    ["ISO-R16", { resource: { db: "unrelated", collection: "exec_outbox" }, actions: ["find"] }],
+    ["ISO-R17", { resource: { cluster: true }, actions: ["serverStatus"] }]
+  ] as const) {
+    stage = id;
+    await adminDb.command({ createRole: id, privileges: [privilege], roles: [] });
+    const roles = [{ role: id, db: "admin" }];
+    await admin.command({ grantRolesToUser: publisher.username, roles });
+    try { await assert.rejects(verify(publisher), /Unsafe.*pilot MongoDB/u); }
+    finally { await admin.command({ revokeRolesFromUser: publisher.username, roles }); }
+  }
+  await variant("ISO-R18",publisher,[...publisher.policy.privileges,grant("exec_records","collStats")]);
+  await variant("ISO-R19",publisher,publisher.policy.privileges.filter(p => p.resource.collection !== "exec_outbox"),
+    [],/Incomplete pilot MongoDB privileges/u);
+  await variant("ISO-R20",execution,[...execution.policy.privileges,grant("exec_records","remove")]);
+
+  stage = "credential provider binding";
+  await assert.rejects(verifyPilotMongoIsolation(mongoPilot.db, { workload: "credential", provider: "aws-secrets-manager",
+    expectedUsername: mongoPilot.username }), /Unsafe pilot MongoDB privileges/u);
+  await assert.rejects(verifyPilotMongoIsolation(scoped("keyMaintenance"), { workload: "credential", provider: "mongodb",
+    expectedUsername: "keyMaintenance" }));
+  await admin.command({ dropUser: mongoPilot.username });
+  await admin.command({ dropRole: mongoPilot.policy.role });
+  stage = "ISO-R05";
+  const awsOnly = await provision({ workload: "credential", provider: "aws-secrets-manager" }, "credential-aws-readiness");
+  await verify(awsOnly);
+  stage = "ISO-R22";
+  await assert.rejects(awsOnly.db.collection("secret_material").findOne({}),{ code: 13 });
+  console.log("ISO-R01–R24 exercised with authenticated MongoDB and TLS. ISO-R11 verifies the approved API update exception and denies an extra action.");
+
   stage = "aws-acceptance-roles";
   const acceptanceDb = "ac_m68e_roles_fixture", adminAcceptance = admin.client.db(acceptanceDb);
   const acceptanceRoles = awsAcceptanceRoles(acceptanceDb);
@@ -340,6 +460,7 @@ finally {
     if (network) docker("network","rm",namespace);
     await chmod(keyFile,0o600); await unlink(keyFile);
     await chmod(workloadFile,0o600); await unlink(workloadFile);
+    await unlink(caFile).catch((error: NodeJS.ErrnoException) => { if (error.code !== "ENOENT") throw error; });
     await rmdir(directory);
   }
 }

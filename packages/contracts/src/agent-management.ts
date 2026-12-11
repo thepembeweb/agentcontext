@@ -1,3 +1,4 @@
+import { TimestampDto } from "./timestamp";
 import { z } from "zod";
 import {
   AgentCompositionDto,
@@ -91,10 +92,11 @@ export const KnowledgeOptionsDto = z.array(
 );
 export const ProfileDetailDto = z
   .object({
-    profile: AgentProfileDto.innerType().extend({
+    profile: z.strictObject({
+      ...AgentProfileDto.shape,
       createdBy: id.nullable(),
-      createdAt: z.string().datetime().nullable(),
-      updatedAt: z.string().datetime().nullable()
+      createdAt: TimestampDto.nullable(),
+      updatedAt: TimestampDto.nullable()
     }),
     archetype: AgentArchetype,
     revision,
@@ -114,7 +116,7 @@ export const ProfileDetailDto = z
         .object({
           id,
           version: VersionedReferenceDto.shape.version,
-          createdAt: z.string().datetime(),
+          createdAt: TimestampDto,
           createdBy: id,
           sourceTemplate: VersionedReferenceDto.optional(),
           configuration: ProfileVersionConfigurationDto.nullable()

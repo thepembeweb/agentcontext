@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
+import { GrantablePermissions, ResourcePermissionMap, ResourceTypes, governanceProviders } from "@agentcontext/domain";
+import { ConnectorRestrictionsDto } from "./connector-governance";
+import { apiContract } from "./index";
 import {
-  AddMemberInput, ChangePasswordInput, CreateWorkspaceInput, LoginInput, ResourceGrantDto, SessionDto, UserDto
+  AddMemberInput, ChangePasswordInput, CreateGrantInput, CreateWorkspaceInput, LoginInput, ResourceGrantDto, SessionDto, UserDto
 } from "./identity";
 
 const timestamp = "2026-01-01T00:00:00.000Z";
@@ -48,5 +51,55 @@ describe("identity DTOs", () => {
     expect(CreateWorkspaceInput.safeParse({ name: "Workspace", description: "", type: "knowledge", connectorAccessMode: "mixed" }).success).toBe(false);
     expect(AddMemberInput.safeParse({ email: "user@example.test", role: "owner" }).success).toBe(true);
     expect(AddMemberInput.safeParse({ email: "user@example.test", role: "organisation-owner" }).success).toBe(false);
+  });
+});
+
+describe("external grant actions", () => {
+  const max = Math.max(...Object.values(ResourcePermissionMap).map(actions => actions.length));
+  const resourceType = ResourceTypes.find(type => ResourcePermissionMap[type].length === max)!;
+  const actions = [...ResourcePermissionMap[resourceType]];
+  const grant = { resourceType, resourceId: "resource", subjectType: "user", subjectId: "user",
+    effect: "allow", expiresAt: null, actions };
+  const dto = { ...grant, id: "grant", workspaceId: "workspace", createdBy: "user", createdAt: timestamp };
+
+  it("ZOD-R01 accepts the largest valid permission set in requests and responses", () => {
+    expect(CreateGrantInput.parse(grant)).toEqual(grant);
+    expect(ResourceGrantDto.parse(dto)).toEqual(dto);
+  });
+
+  it.each([
+    ["ZOD-R02 above the catalogue maximum", [...actions, actions[0]]],
+    ["ZOD-R03 large array", Array.from({ length: 4096 }, () => actions[0])],
+    ["ZOD-R04 duplicate action", [actions[0], actions[0]]],
+    ["ZOD-R05 action for another resource type", [GrantablePermissions.find(action => !actions.includes(action))]],
+    ["ZOD-R06 empty actions", []]
+  ])("rejects %s in both contracts", (_name, candidate) => {
+    expect(CreateGrantInput.safeParse({ ...grant, actions: candidate }).success).toBe(false);
+    expect(ResourceGrantDto.safeParse({ ...dto, actions: candidate }).success).toBe(false);
+  });
+
+
+  it("checks the action array length before examining entries", () => {
+    const oversized = [...actions, actions[0]];
+    const element = Object.defineProperty(oversized, 0, {
+      get() { throw new Error("Element parsing must be skipped"); }
+    });
+    for (const result of [CreateGrantInput.safeParse({ ...grant, actions: element }),
+      ResourceGrantDto.safeParse({ ...dto, actions: element })]) {
+      expect(result.success).toBe(false);
+      if (!result.success) expect(result.error.issues).toMatchObject([{ code: "too_big", path: ["actions"], maximum: max }]);
+    }
+  });
+
+  it("ZOD-R07 and ZOD-R10 preserve existing valid grant requests through the API contract", () => {
+    const request = { ...grant, resourceType: "agent", actions: ["agent:read"] };
+    expect(apiContract.createResourceGrant.body.parse(request)).toEqual(request);
+  });
+
+  it("ZOD-R08 and ZOD-R09 enforce the nested connector governance catalogue limit", () => {
+    const { allowedProviders } = ConnectorRestrictionsDto.shape;
+    const providers = [...governanceProviders];
+    expect(allowedProviders.parse(providers)).toEqual(providers);
+    expect(allowedProviders.safeParse([...providers, providers[0]]).success).toBe(false);
   });
 });

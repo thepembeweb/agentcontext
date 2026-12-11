@@ -1,3 +1,4 @@
+import { TimestampDto } from "./timestamp";
 import { z } from "zod";
 import { artifactIdPattern, artifactKinds, artifactLimits, fitsUtf8, reportExportBytes, reportFilename, reportFiles, reportFormats, scoutLimits, type Artifact, type ArtifactSource, type ArtifactVersion, type ReportDownload } from "@agentcontext/domain";
 import { TriggerIdDto as id, TriggerRevisionDto } from "./trigger";
@@ -9,7 +10,7 @@ import { LambdaReportDto } from "./scout";
 import { KnowledgeCitationDto } from "./knowledge-resources";
 
 const positive = TriggerRevisionDto.shape.expectedRevision;
-const time = z.string().datetime();
+const time = TimestampDto;
 const digest = z.string().regex(/^[a-f0-9]{64}$/u);
 const kind = z.enum(artifactKinds);
 export const ArtifactSourceDto = z.discriminatedUnion("kind", [

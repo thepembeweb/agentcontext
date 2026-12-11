@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { isIPv4 } from "node:net";
 import { RegionInfo } from "aws-cdk-lib/region-info";
 import { z } from "zod";
+import { pilotMongoUsername } from "../../../packages/adapters-mongodb/src/pilot-identity";
 import { supportsSecretManagerRegion } from "../../../packages/adapters-secrets-manager/src/regions";
 
 const name = z.string().regex(/^[a-z][a-z0-9-]{0,15}(?<!-)$/u);
@@ -14,6 +15,7 @@ const ref = z.object({
   arn: z.string().regex(/^arn:aws:secretsmanager:[a-z0-9-]+:\d{12}:secret:[a-zA-Z0-9/_+=.@-]+-[a-zA-Z0-9]{6}$/u),
   version: z.string().regex(/^[a-zA-Z0-9-]{32,64}$/u)
 }).strict();
+const mongoIdentity = ref.extend({ username: z.string().regex(pilotMongoUsername) });
 const arnKey = z.string().regex(/^arn:aws:kms:[a-z0-9-]+:\d{12}:key\/[0-9a-f-]{36}$/u);
 const cidr = z.string().refine(value => {
   const [ip = "", bits = "", extra] = value.split("/");
@@ -69,7 +71,7 @@ const schema = z.object({
     connectMs: z.number().int().min(1000).max(10000).default(5000),
     selectMs: z.number().int().min(1000).max(10000).default(5000),
     operationMs: z.number().int().min(1000).max(15000).default(10000),
-    identities: z.object({ api: ref, publisher: ref, execution: ref, credential: ref }).strict()
+    identities: z.object({ api: mongoIdentity, publisher: mongoIdentity, execution: mongoIdentity, credential: mongoIdentity }).strict()
   }).strict(),
   provider: z.discriminatedUnion("kind", [
     z.object({
@@ -116,7 +118,11 @@ function documentIssues(config: z.output<typeof schema>, ctx: z.RefinementCtx, n
     if (refs.has(reference.arn)) issue(path, "Bootstrap references must identify distinct secrets");
     refs.add(reference.arn);
   };
+  const usernames = new Set<string>();
   for (const role of roles) {
+    const { username } = mongo.identities[role];
+    if (usernames.has(username)) issue(`mongo.identities.${role}.username`, "Expected a distinct workload username");
+    usernames.add(username);
     addRef(`mongo.identities.${role}`, mongo.identities[role], `${role}-mongo`);
     if (!workloads[role].image.startsWith(registry)) issue(`workloads.${role}.image`, "Expected an immutable image in the deployment's private ECR");
   }
@@ -143,6 +149,9 @@ function documentIssues(config: z.output<typeof schema>, ctx: z.RefinementCtx, n
     for (const key of provider.keys) addRef("provider.keys", key, `vault-${key.id}`);
     addRef("provider.receiptKey", provider.receiptKey, "vault-receipt");
   } else {
+    if (provider.tenantHex !== Buffer.from(mongo.organisationId, "utf8").toString("hex")) {
+      issue("provider.tenantHex", "Use the encoded pilot organisation ID");
+    }
     if (!supportsSecretManagerRegion(region)) issue("region", "The selected secret provider does not support this region");
     if (provider.kmsKeyArn && !regional(provider.kmsKeyArn, "kms")) {
       issue("provider.kmsKeyArn", "Use a key in the deployment account and region");

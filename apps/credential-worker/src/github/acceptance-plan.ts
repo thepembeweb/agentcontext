@@ -1,3 +1,4 @@
+import { TimestampDto } from "@agentcontext/contracts/timestamp";
 import { createHash, verify, type KeyObject } from "node:crypto";
 import { z } from "zod";
 import { githubId, githubRepositoryIds } from "@agentcontext/contracts/github-setup";
@@ -5,7 +6,7 @@ import { githubId, githubRepositoryIds } from "@agentcontext/contracts/github-se
 const id = z.string().regex(/^[a-zA-Z0-9_.-]{1,128}$/u);
 const sha = z.string().regex(/^[a-f0-9]{40}$/u);
 const digest = z.string().regex(/^[a-f0-9]{64}$/u);
-const instant = z.string().datetime();
+const instant = TimestampDto;
 const legacyPhase = z.enum(["managed-app", "independent-pat", "agent-execution", "knowledge-ingestion",
   "local-withdrawal", "upstream-observation", "restart-recovery"]);
 const phase = z.enum([...legacyPhase.options, "protected-bootstrap", "selected-provider",

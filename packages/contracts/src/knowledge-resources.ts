@@ -1,3 +1,4 @@
+import { TimestampDto } from "./timestamp";
 import { z } from "zod";
 import {
   ConnectorProviders, ConnectorStatuses, EvaluationRunStatuses, IndexingStatuses, IngestionJobStatuses, IngestionStages,
@@ -14,7 +15,7 @@ import { DocumentRevisionDto } from "./knowledge";
 import { PublicationPolicyDto } from "./identity";
 
 const id = z.string().min(1).max(128);
-const timestamp = z.string().datetime();
+const timestamp = TimestampDto;
 const title = z.string().trim().min(1).max(200);
 const shortText = z.string().max(1000);
 const content = z.string().max(500000);
@@ -90,13 +91,13 @@ function validateSourceSelection(source: SourceSelection, ctx: z.RefinementCtx) 
   if (source.type !== "confluence") return;
   const { pageUrl, space, pageId } = source.configuration;
   if (!pageUrl && !space && !pageId) {
-    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["configuration"], message: "Select a page or space" });
+    ctx.addIssue({ code: "custom", path: ["configuration"], message: "Select a page or space" });
   }
   if (pageUrl) {
     try {
       const url = new URL(pageUrl);
       if (url.protocol !== "https:" || url.username || url.password) {
-        ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["configuration", "pageUrl"], message: "Use an HTTPS URL without credentials" });
+        ctx.addIssue({ code: "custom", path: ["configuration", "pageUrl"], message: "Use an HTTPS URL without credentials" });
       }
     } catch {
       // The URL schema reports malformed input.
@@ -272,15 +273,16 @@ export const KnowledgeCitationDto = z.object({
   headingPath, excerpt: content, provenance
 }).strict() satisfies z.ZodType<KnowledgeCitation>;
 
-export const RetrievalResultDto = z.object({
+export const RetrievalResultFields = z.strictObject({
   chunkId: id, documentId: id, revisionId: id, title, excerpt: content,
   lexicalScore: z.number().finite().nullable(), vectorScore: z.number().finite().nullable(),
   fusionScore: z.number().finite().nullable(), rerankScore: z.number().finite().nullable(),
   rank: z.number().int().positive(), citation: KnowledgeCitationDto
-}).strict().superRefine((result, ctx) => {
+});
+export const RetrievalResultDto = RetrievalResultFields.superRefine((result, ctx) => {
   for (const field of ["chunkId", "documentId", "revisionId"] as const) {
     if (result[field] !== result.citation[field]) {
-      ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["citation", field], message: "Citation must match the result" });
+      ctx.addIssue({ code: "custom", path: ["citation", field], message: "Citation must match the result" });
     }
   }
 }) satisfies z.ZodType<RetrievalResult>;
@@ -342,7 +344,7 @@ export const EvaluationRunDto = z.object({
     production: productionRanking.optional(),corpus: z.array(z.object({ documentId: id,revisionId: id,publicationId: id,generationId: hash }).strict()).max(128).optional() }).strict(),
   status: z.enum(EvaluationRunStatuses),
   results: z.array(z.object({ caseId: id, metrics: RetrievalMetricsDto, failureCategory: shortText.nullable(),
-    retrieved: z.array(RetrievalResultDto.innerType().pick({ documentId: true,revisionId: true,chunkId: true,rank: true })).max(100).optional(),
+    retrieved: z.array(RetrievalResultFields.pick({ documentId: true,revisionId: true,chunkId: true,rank: true })).max(100).optional(),
     production: productionRanking.optional() }).strict()).max(1000),
   aggregateMetrics: RetrievalMetricsDto.nullable(), createdAt: timestamp, completedAt: timestamp.nullable()
 }).strict() satisfies z.ZodType<EvaluationRun>;

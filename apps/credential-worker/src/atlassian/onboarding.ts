@@ -41,7 +41,7 @@ type Access = { accessToken: string; expiresAt: number };
 type TransientGrant = { token: Access; material: z.infer<typeof atlassianRefreshMaterial>; authority: string; expiresAt: number };
 type Operation = Parameters<VerificationAuthority["assertCurrent"]>[0];
 
-function inputOf<T>(schema: z.ZodType<T, z.ZodTypeDef, unknown>, input: unknown) {
+function inputOf<T>(schema: z.ZodType<T>, input: unknown) {
   const checked = schema.safeParse(input);
   if (!checked.success) throw new AtlassianFailure("invalid-configuration");
   return checked.data;

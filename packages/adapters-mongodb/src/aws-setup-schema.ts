@@ -32,7 +32,7 @@ export const awsSetupSchemas = {
       (d.progress === "awaiting_verification") === (d.acknowledgedAt !== null) &&
       d.stackRegionLocked === (r.issuedConfigurationRevision !== null) &&
       (r.issuedConfigurationRevision === null || r.issuedConfigurationRevision <= d.configurationRevision);
-    if (!valid) ctx.addIssue({ code: z.ZodIssueCode.custom, message: "Invalid AWS setup binding" });
+    if (!valid) ctx.addIssue({ code: "custom", message: "Invalid AWS setup binding" });
   })
 };
 

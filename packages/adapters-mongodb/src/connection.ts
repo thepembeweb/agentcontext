@@ -8,7 +8,7 @@ export const atlassianBrowserFixtureMongoPort = 27173;
 export const atlassianBrowserFixtureMongoApp = "ac-atlassian-browser-fixture";
 
 const setting = (min: number, max: number) => z.union([z.number(),z.string().regex(/^\d+$/u)])
-  .pipe(z.coerce.number().int().min(min).max(max));
+  .pipe(z.coerce.number<string | number>().int().min(min).max(max));
 const configuration = z.object({
   uri: z.string().regex(/^mongodb(?:\+srv)?:\/\//u),
   database: z.string().regex(/^[A-Za-z][A-Za-z0-9_]{0,60}$/u).refine(n => !["admin","config","local"].includes(n)),

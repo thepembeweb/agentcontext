@@ -71,7 +71,7 @@ test("candidate, template, image, account, region, provider, capacity, network a
   const altered = { ...proposal, Resources: { ...proposal.Resources, Unexpected: { Type: "AWS::S3::Bucket" } } };
   assert.throws(() => authorizeDeployment({ ...evidence, proposal: altered }), /approval record/u);
   const variants = [
-    { ...rawConfig, provider: { kind: "aws-secrets-manager", namespace: "internal", tenantHex: "abcd" } },
+    { ...rawConfig, provider: { kind: "aws-secrets-manager", namespace: "internal", tenantHex: Buffer.from(rawConfig.mongo.organisationId).toString("hex") } },
     { ...rawConfig, workloads: { ...rawConfig.workloads, api: { ...rawConfig.workloads.api,
       image: rawConfig.workloads.api.image.replace(/@sha256:.+$/u, "@sha256:" + "f".repeat(64)) } } },
     { ...rawConfig, workloads: { ...rawConfig.workloads, api: { ...rawConfig.workloads.api, desired: 0 } } },

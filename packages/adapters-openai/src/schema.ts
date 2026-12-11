@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { ignoreOverride, zodToJsonSchema } from "zod-to-json-schema";
+import { trimModelSearchQuery } from "@agentcontext/contracts/model-gateway";
 import type { ModelSchema } from "@agentcontext/ports";
 
 const reject = (): never => { throw new Error("Unsupported OpenAI schema projection"); };
@@ -7,27 +7,32 @@ export const record = (v: unknown): v is Record<string, unknown> => v !== null &
 const supported = new Set(["type", "enum", "const", "pattern", "format", "minimum", "maximum", "exclusiveMinimum",
   "exclusiveMaximum", "multipleOf", "items", "minItems", "maxItems", "properties", "required", "additionalProperties",
   "anyOf", "description"]);
-const stringChecks = new Set(["min", "max", "length", "regex", "datetime", "uuid", "trim"]);
-const numberChecks = new Set(["min", "max", "int", "finite", "multipleOf"]);
-const zodTypes = new Set(["ZodObject", "ZodNumber", "ZodBoolean", "ZodString", "ZodArray", "ZodEnum", "ZodLiteral",
-  "ZodOptional", "ZodNullable", "ZodNull", "ZodUnion", "ZodDiscriminatedUnion", "ZodEffects"]);
+const schemaTypes = new Set(["object", "number", "boolean", "string", "array", "enum", "literal", "optional", "nullable", "null", "union"]);
+const checks = new Set(["min_length", "max_length", "length_equals", "string_format", "greater_than", "less_than", "number_format",
+  "multiple_of", "custom"]);
+const stringFormats = new Set(["regex", "datetime", "uuid", "guid"]);
 
 /** Compile only a trusted registry validator. Executable refinements remain mandatory at the gateway. */
-export function project(validator: ModelSchema | null, tool: boolean) {
+export function project(validator: ModelSchema | null, tool: boolean): {
+  strict: boolean; wrapped: boolean; schema: z.core.JSONSchema.JSONSchema;
+} {
   if (!(validator instanceof z.ZodType)) return reject();
-  const json = zodToJsonSchema(validator, { $refStrategy: "none", applyRegexFlags: true,
-    override(def) {
-      const node = def as z.ZodTypeDef & {
-        typeName: string; effect?: { type: string }; unknownKeys?: string; coerce?: boolean;
-        checks?: readonly { kind: string }[]
-      };
-      const checks = node.typeName === "ZodString" ? stringChecks : numberChecks;
-      if (node.coerce || node.checks?.some(check => !checks.has(check.kind)) || !zodTypes.has(node.typeName) || (node.effect && node.effect.type !== "refinement") ||
-          node.unknownKeys === "passthrough") reject();
-      return ignoreOverride;
+  const { $schema: _dialect, ...schema } = z.toJSONSchema(validator, { target: "draft-07", cycles: "throw",
+    override({ zodSchema, jsonSchema }) {
+      const def = zodSchema._zod.def;
+      if (!schemaTypes.has(def.type) || ("coerce" in def && def.coerce)) reject();
+      for (const check of def.checks ?? []) {
+        const checkDef = check._zod.def;
+        if (check instanceof z.core.$ZodCheckOverwrite && check._zod.def.tx === trimModelSearchQuery) continue;
+        if (!checks.has(checkDef.check) ||
+            (checkDef.check === "string_format" && "format" in checkDef && !stringFormats.has(String(checkDef.format)))) reject();
+      }
+      if (zodSchema instanceof z.ZodDiscriminatedUnion && jsonSchema.oneOf) {
+        jsonSchema.anyOf = jsonSchema.oneOf;
+        delete jsonSchema.oneOf;
+      }
     }
   });
-  const { $schema: _dialect, ...schema } = json;
   let count = 0, enums = 0, optional = false;
   function check(node: unknown, depth: number) {
     if (!record(node) || depth > 9 || (!node.type && !node.anyOf && !node.const && !node.enum)) return reject();

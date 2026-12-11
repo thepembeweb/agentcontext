@@ -1,3 +1,4 @@
+import { TimestampDto } from "./timestamp";
 import { GitHubRepositoryInvestigation } from "./github-reads";
 import { GitHubManagedStatus, GitHubManagementCommand, GitHubManagementListQuery, GitHubManagementOutcome,
   GitHubManagementPage, GitHubManagementParams, GitHubManagementScope, GitHubPatSubmission } from "./github-management";
@@ -39,7 +40,7 @@ export * from "./execution-experience";
 import { KnowledgeAnswerDto } from "./knowledge-assistant";
 import { CreateExecutionInputDto, ExecutionStatusDto, ExecutionFailureCodeDto } from "./execution";
 import { InvestigationReportDto } from "./investigation";
-import { initContract } from "@ts-rest/core";
+import { initContract } from "@sapporta/rest-core";
 import { z } from "zod";
 import { DemoPrincipals } from "@agentcontext/domain";
 import { AgentArchetype, AgentStatus } from "./agent-composition";
@@ -112,11 +113,11 @@ export const CreateAgentInput = z.object({
 export const HealthResponse = z.object({
   status: z.literal("ok"),
   mode: z.enum(["mock", "simulated", "live"]),
-  timestamp: z.string().datetime(),
+  timestamp: TimestampDto,
   qa: QaRuntimeHealth.optional()
 }).strict();
 
-export const ErrorDetails = z.record(z.unknown()).optional();
+export const ErrorDetails = z.record(z.string(), z.unknown()).optional();
 export const ApiError = z.object({
   code: z.enum(["BAD_REQUEST", "UNAUTHORIZED", "FORBIDDEN", "NOT_FOUND", "CONFLICT", "PAYLOAD_TOO_LARGE", "UNSUPPORTED_MEDIA_TYPE", "TOO_MANY_REQUESTS", "INTERNAL"]),
   message: z.string(),
@@ -1029,7 +1030,7 @@ const managementContract = c.router({
   listHumanApprovals: {
     method: "GET", path: "/api/v1/workspaces/:id/approvals", pathParams: ToolPolicyParams,
     query: z.object({ includeTiming: z.literal("true").optional() }).strict(),
-    responses: { 200: z.object({ data: z.array(ApprovalSummaryDto).max(maxWorkspaceApprovals), observedAt: z.string().datetime().optional() }).strict(), ...knowledgeErrors },
+    responses: { 200: z.object({ data: z.array(ApprovalSummaryDto).max(maxWorkspaceApprovals), observedAt: TimestampDto.optional() }).strict(), ...knowledgeErrors },
     summary: "List approvals visible to the current requester or independent reviewer"
   },
   getHumanApproval: {

@@ -96,7 +96,7 @@ const createFields = page.extend({
 });
 const editFields = z.object({ fields: z.record(atlassianPathId, fields) });
 const transitions = z.object({ transitions: z.array(z.object({
-  id: jiraNumericId, name, to: subtype, fields: z.record(z.object({ required: z.boolean() })).optional()
+  id: jiraNumericId, name, to: subtype, fields: z.record(z.string(), z.object({ required: z.boolean() })).optional()
 })).max(64) });
 
 export function nextOffset(rowCount: number, returned: z.infer<typeof page>, startAt: number, limit: number) {

@@ -35,7 +35,7 @@ export class PilotStack extends Stack {
 
     const network = new PilotNetwork(this, config);
     const queues = new PilotQueues(this, config);
-    this.templateOptions.description = "AgentContext M7.1 internal pilot foundation";
+    this.templateOptions.description = "AgentContext internal pilot workload isolation";
     const artifacts = new PilotArtifacts(this, config, network);
     const cluster = new ecs.Cluster(this, "Cluster", { vpc: network.vpc, clusterName: name });
     const services = Object.fromEntries(roles.map(role =>

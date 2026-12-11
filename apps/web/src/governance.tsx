@@ -5,7 +5,7 @@ import { useCurrentRead } from "./current-connector-read";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useEffect, useState, type FormEvent } from "react";
 import { AgentContextApiClient, AgentContextApiError } from "@agentcontext/api-client";
-import { AuditEventDto, CreateGrantInput, CreateWorkspaceInput, PublicationPolicyDto, UpdateMemberInput, UserDto } from "@agentcontext/contracts";
+import { AuditEventDto, CreateWorkspaceInput, GrantActionDto, GrantEffectDto, GrantSubjectDto, PublicationPolicyDto, UpdateMemberInput, UserDto } from "@agentcontext/contracts";
 import { Dialog, ErrorMessage, TemporaryPassword } from "./ui";
 
 type Workspace = Awaited<ReturnType<AgentContextApiClient["listWorkspaces"]>>[number];
@@ -592,14 +592,14 @@ export function ResourceAccessPanel({ client, workspace }: PanelProps) {
             {!chosenResource && <option value="">No accessible resources</option>}
             {resources.map((item) => <option value={item.id} key={item.id}>{item.name}</option>)}</select></label>
           <label>Subject type<select value={subjectType} onChange={(event) => {
-            setSubjectType(CreateGrantInput.shape.subjectType.parse(event.target.value)); setSubjectId(""); setDecision(null);
+            setSubjectType(GrantSubjectDto.parse(event.target.value)); setSubjectId(""); setDecision(null);
           }}><option value="user">User</option><option value="workspace-role">Workspace role</option></select></label>
           <label>Subject<select value={chosenSubject} onChange={(event) => { setSubjectId(event.target.value); setDecision(null); }}>
             {subjectType === "user" ? members.data.map(({ user }) => <option value={user.id} key={user.id}>{user.displayName}</option>) :
               UpdateMemberInput.shape.role.options.map((role) => <option value={role} key={role}>{role}</option>)}</select></label>
-          <label>Action<select value={action} onChange={(event) => { setAction(CreateGrantInput.shape.actions.element.parse(event.target.value)); setDecision(null); }}>
-            {CreateGrantInput.shape.actions.element.options.filter((value) => value.startsWith(agentWorkspace ? agentResource+":" : resourceType === "connector" ? "connector:" : "knowledge:")).map((value) => <option key={value}>{value}</option>)}</select></label>
-          <label>Effect<select value={effect} onChange={(event) => setEffect(CreateGrantInput.shape.effect.parse(event.target.value))}>
+          <label>Action<select value={action} onChange={(event) => { setAction(GrantActionDto.parse(event.target.value)); setDecision(null); }}>
+            {GrantActionDto.options.filter((value) => value.startsWith(agentWorkspace ? agentResource+":" : resourceType === "connector" ? "connector:" : "knowledge:")).map((value) => <option key={value}>{value}</option>)}</select></label>
+          <label>Effect<select value={effect} onChange={(event) => setEffect(GrantEffectDto.parse(event.target.value))}>
             <option value="deny">Deny</option><option value="allow">Allow</option></select></label>
           <div className="actions"><button disabled={!chosenResource || !chosenSubject || create.isPending}>Add grant</button>
             <button type="button" className="secondary" disabled={!chosenResource || !chosenSubject || subjectType !== "user" || evaluate.isPending}

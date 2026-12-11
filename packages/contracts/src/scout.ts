@@ -1,3 +1,4 @@
+import { TimestampDto } from "./timestamp";
 import { z } from "zod";
 import { scoutComparators, scoutLimits, scoutReasons, scoutRuleKinds, triggerStatuses } from "@agentcontext/domain";
 import { TriggerBindingDto, TriggerIdDto } from "./trigger";
@@ -14,7 +15,7 @@ const policy = z.object({
 }).strict();
 export const ScoutPolicyDto = policy.refine(p => p.rule.kind === "threshold" || p.rule.threshold >= 0, "Deviation thresholds must be nonnegative");
 const positive = z.number().int().positive().safe(), zero = z.number().int().nonnegative().safe();
-const id = TriggerIdDto, utc = z.string().datetime(), hash = z.string().regex(/^[a-f0-9]{64}$/u);
+const id = TriggerIdDto, utc = TimestampDto, hash = z.string().regex(/^[a-f0-9]{64}$/u);
 const target = z.object({ connectorId: id, resourceId: z.string().min(1).max(256), region: id }).strict();
 const window = z.object({ start: utc, end: utc }).strict();
 const refs = z.array(z.string().min(1).max(160)).max(scoutLimits.references);

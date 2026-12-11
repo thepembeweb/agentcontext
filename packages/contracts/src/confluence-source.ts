@@ -1,3 +1,4 @@
+import { TimestampDto } from "./timestamp";
 import { z } from "zod";
 import { atlassianOperationalBinding, atlassianOAuthProfile } from "./atlassian-onboarding";
 import { atlassianConfluenceSelection, atlassianInstant } from "./atlassian-verification";
@@ -11,7 +12,7 @@ export const confluenceSourceRequest = z.object({ sourceId: id, sourceRevision: 
 export const confluenceSourceProjection = z.object({
   binding: atlassianOperationalBinding.extend({ product: z.literal("confluence") }),
   profile: atlassianOAuthProfile, selection: atlassianConfluenceSelection,
-  ownerId: id, credentialRevision: revision, issuedAt: z.string().datetime(), validUntil: atlassianInstant
+  ownerId: id, credentialRevision: revision, issuedAt: TimestampDto, validUntil: atlassianInstant
 }).strict();
 export const confluenceSourceFailure = z.enum([
   "incomplete-inventory", "page-unavailable", "page-moved", "page-version-changed", "previous-page-unconfirmed"

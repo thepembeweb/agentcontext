@@ -1,3 +1,4 @@
+import { TimestampDto } from "./timestamp";
 import { JiraCreateInputDto, IndependentJiraTaskApprovalPreviewDto } from "./jira-write";
 import { z } from "zod";
 import { approvalReasons, approvalStatuses, maxWorkspaceToolPolicies, WorkspaceRoles, type ApprovalBinding, type ApprovalPreview } from "@agentcontext/domain";
@@ -40,7 +41,7 @@ export const ApprovalBindingDto = z.object({
   (b.connectorId === null ? b.resource === null && b.capability === null && b.knowledgeScopes.length > 0 :
     b.resource !== null && b.capability !== null && b.knowledgeScopes.length === 0 && b.citation === null)) satisfies z.ZodType<ApprovalBinding>;
 export const ApprovalSummaryDto = z.object({ id, revision, status: z.enum(approvalStatuses),
-  createdAt: z.string().datetime(), expiresAt: z.string().datetime() }).strict();
+  createdAt: TimestampDto, expiresAt: TimestampDto }).strict();
 export const ApprovalDetailDto = ApprovalSummaryDto.extend({ tool: VersionedReferenceDto, executionId: id,
   preview: ApprovalPreviewDto, requestDescription: z.string().min(1).max(160),
   relationship: z.enum(["requester", "eligible-reviewer"]),
@@ -48,6 +49,6 @@ export const ApprovalDetailDto = ApprovalSummaryDto.extend({ tool: VersionedRefe
     z.object({ kind: z.literal("connector"), capability: id, resource: intent.resource.unwrap() }).strict(),
     z.object({ kind: z.literal("knowledge"), workspaceCount: z.number().int().min(1).max(16), workspaces: z.array(id).min(1).max(16), citation: CitationPointerDto.strict().nullable() }).strict()
   ]), minimumRole: z.enum(WorkspaceRoles), resolution: z.object({ decision: z.enum(["approved","denied"]),
-    reason: z.enum(approvalReasons), at: z.string().datetime() }).strict().nullable() }).strict().refine(matchesTool);
+    reason: z.enum(approvalReasons), at: TimestampDto }).strict().nullable() }).strict().refine(matchesTool);
 export const ResolveApprovalDto = z.object({ expectedRevision: revision, decision: z.enum(["approved","denied"]), reason: z.enum(approvalReasons) }).strict();
 export const ApprovalParams = z.object({ id, approvalId: id }).strict();

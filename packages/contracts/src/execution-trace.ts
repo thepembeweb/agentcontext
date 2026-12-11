@@ -1,3 +1,4 @@
+import { TimestampDto } from "./timestamp";
 import { z } from "zod";
 import { ModelFailureCodes, ToolSideEffects, approvalReasons, approvalStatuses, toolPolicyEffects, toolPolicyReasons, governanceProviders } from "@agentcontext/domain";
 import { ExecutionStatuses, ToolInvocationStatuses, traceEvidence, traceLimits, traceStages, writeObservations, gatewayStages } from "@agentcontext/domain/execution";
@@ -5,7 +6,7 @@ import { VersionedReferenceDto as ref } from "./agent-composition";
 import { ExecutionBudgetDto, ExecutionFailureCodeDto, ToolInvocationIdDto as invocationId, ToolAttemptIdDto as attemptId } from "./execution";
 import { ModelAttemptMetadataDto, ModelCallIdDto as id } from "./model-gateway";
 
-const uint = z.number().int().nonnegative().safe(), positive = uint.positive(), at = z.string().datetime();
+const uint = z.number().int().nonnegative().safe(), positive = uint.positive(), at = TimestampDto;
 const modelCallId = id, stage = z.enum(traceStages);
 export const TraceDetailDto = z.discriminatedUnion("kind", [
   z.object({ kind: z.literal("scout-observation"), scoutId: id, observationId: invocationId }).strict(),

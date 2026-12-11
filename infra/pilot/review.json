@@ -29,18 +29,22 @@
     "organisationId": "org-review",
     "identities": {
       "api": {
+        "username": "pilot_api",
         "arn": "arn:aws:secretsmanager:us-east-1:111122223333:secret:agentcontext-pilot/internal/review-example/bootstrap/api-mongo-aBcDeF",
         "version": "11111111111111111111111111111111"
       },
       "publisher": {
+        "username": "pilot_publisher",
         "arn": "arn:aws:secretsmanager:us-east-1:111122223333:secret:agentcontext-pilot/internal/review-example/bootstrap/publisher-mongo-aBcDeF",
         "version": "22222222222222222222222222222222"
       },
       "execution": {
+        "username": "pilot_execution",
         "arn": "arn:aws:secretsmanager:us-east-1:111122223333:secret:agentcontext-pilot/internal/review-example/bootstrap/execution-mongo-aBcDeF",
         "version": "33333333333333333333333333333333"
       },
       "credential": {
+        "username": "pilot_credential",
         "arn": "arn:aws:secretsmanager:us-east-1:111122223333:secret:agentcontext-pilot/internal/review-example/bootstrap/credential-mongo-aBcDeF",
         "version": "44444444444444444444444444444444"
       }

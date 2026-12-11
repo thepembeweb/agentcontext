@@ -40,6 +40,8 @@ test("offline review synthesizes task limits and private ingress without a defau
       Family: `ac-internal-review-example-${role}`, Cpu: String(size.cpu), Memory: String(size.memoryMiB),
       ContainerDefinitions: [Match.objectLike({
         Image: Match.anyValue(), User: "1000:1000", StopTimeout: 60, HealthCheck: Match.anyValue(),
+        ReadonlyRootFilesystem: true, Privileged: Match.absent(), MountPoints: Match.absent(),
+        LinuxParameters: { Capabilities: { Drop: ["ALL"] }, InitProcessEnabled: true },
         Secrets: [{ Name: "MONGODB_URI", ValueFrom: Match.stringLikeRegexp("arn:aws:secretsmanager:.*::[0-9]{32}$") }]
       })]
     });
@@ -52,7 +54,8 @@ test("offline review synthesizes task limits and private ingress without a defau
     assert.ok(tasks.includes(image.split("@")[1] ?? ""));
   }
   for (const route of Object.values(template.findResources("AWS::EC2::Route"))) {
-    assert.equal(route.Properties.DestinationCidrBlock, raw.network.peerCidr);
+    assert.ok([raw.network.mongoCidr, raw.network.ingressCidr].includes(route.Properties.DestinationCidrBlock));
+    assert.ok(route.Properties.VpcPeeringConnectionId);
   }
   assert.deepEqual(json.Parameters.DeploymentApproval.AllowedValues, ["review-only"]);
   assert.match(JSON.stringify(json.Rules), /owner-approved/u);
@@ -132,12 +135,15 @@ test("artifact objects are private and retained; IAM permits only the adapter ke
   const gateway = Object.values(template.findResources("AWS::EC2::VPCEndpoint"))
     .find(endpoint => endpoint.Properties.VpcEndpointType === "Gateway");
   assert.ok(gateway);
-  const viaGateway = (statement: object) => ({ ...statement, Principal: { AWS: "*" } });
+  const executionDefinition = Object.values(template.findResources("AWS::ECS::TaskDefinition"))
+    .find(task => task.Properties.Family.endsWith("-execution"));
+  const viaGateway = (statement: object) => ({ ...statement, Principal: { AWS: "*" },
+    Condition: { ArnEquals: { "aws:PrincipalArn": executionDefinition?.Properties.TaskRoleArn } } });
   const ecr = expected("s3:GetObject", { "Fn::Join": ["", [
     "arn:", { Ref: "AWS::Partition" }, `:s3:::prod-${raw.region}-starport-layer-bucket/*`
   ]] });
   assert.deepEqual(gateway.Properties.PolicyDocument.Statement,
-    [metadata, get, put, removeVersion, list, ecr].map(viaGateway));
+    [{ ...ecr, Principal: { AWS: "*" } }, ...[metadata, get, put].map(viaGateway)]);
   const artifactPolicy = Object.values(template.findResources("AWS::S3::BucketPolicy"))[0];
   assert.equal(artifactPolicy?.DeletionPolicy, "Retain");
   assert.match(JSON.stringify(artifactPolicy), /aws:SecureTransport/u);
@@ -154,7 +160,8 @@ test("MongoDB and Secrets Manager variants have separate grants and a gated budg
     if (statement.Effect === "Allow") assert.ok(!statement.Action.includes("kms:Decrypt"));
   }
 
-  const provider = { kind: "aws-secrets-manager", namespace: "internal", tenantHex: "abcd",
+  const tenantHex = Buffer.from(raw.mongo.organisationId).toString("hex");
+  const provider = { kind: "aws-secrets-manager", namespace: "internal", tenantHex,
     kmsKeyArn: `arn:aws:kms:${raw.region}:${raw.account}:key/00000000-0000-4000-8000-000000000000` };
   const approval = { mode: "approved", reference: "change-004", approvedBy: "Owner", cleanupOwner: "Operator",
     deploymentRoleArn: `arn:aws:iam::${raw.account}:role/ApprovedDeploy`, deploymentOperator: "PilotOperator",
@@ -169,9 +176,70 @@ test("MongoDB and Secrets Manager variants have separate grants and a gated budg
     Budget: Match.objectLike({ BudgetLimit: { Amount: 100, Unit: "USD" }, TimeUnit: "MONTHLY" })
   });
   const policies = JSON.stringify(aws.findResources("AWS::IAM::Policy"));
-  assert.match(policies, /agentcontext\/internal\/abcd\/\*/u);
+  assert.ok(policies.includes(`agentcontext/internal/${tenantHex}/*`));
+  assert.match(policies, /"Null":\{"secretsmanager:VersionId":"false"\}/u);
   assert.match(policies, /kms:EncryptionContext:SecretARN/u);
   assert.doesNotMatch(policies, /bootstrap\/vault-/u);
   const roles = JSON.stringify(aws.findResources("AWS::IAM::Role"));
   assert.doesNotMatch(roles, /AdministratorAccess|AmazonECSTaskExecutionRolePolicy/u);
+});
+
+test("the task paths, effective policy attachments and endpoint principals match their workload", () => {
+  const template = synth();
+  const resources = template.toJSON().Resources;
+  const byType = (type: string) => Object.values(template.findResources(type)).map(resource => resource.Properties);
+  const tasks = byType("AWS::ECS::TaskDefinition");
+  const roleIds = new Set<string>();
+  const endpoints = byType("AWS::EC2::VPCEndpoint");
+  const viaSecrets = endpoints.find(endpoint => JSON.stringify(endpoint.ServiceName).includes("secretsmanager"));
+  const viaQueue = endpoints.find(endpoint => JSON.stringify(endpoint.ServiceName).includes("sqs"));
+  assert.ok(viaSecrets && viaQueue);
+  const statementsFor = (roleId: string) => byType("AWS::IAM::Policy")
+    .filter(policy => policy.Roles.some((ref: { Ref: string }) => ref.Ref === roleId))
+    .flatMap(policy => policy.PolicyDocument.Statement);
+  for (const { orgRole, task } of tasks.map(task => ({ orgRole: task.ContainerDefinitions[0].Name, task }))) {
+    assert.equal(task.NetworkMode, "awsvpc");
+    assert.equal(task.PidMode, undefined);
+    assert.equal(task.IpcMode, undefined);
+    assert.equal(task.Volumes, undefined);
+    const taskIdentity = task.TaskRoleArn["Fn::GetAtt"][0] as string;
+    const executionIdentity = task.ExecutionRoleArn["Fn::GetAtt"][0] as string;
+    for (const roleId of [taskIdentity, executionIdentity]) {
+      assert.ok(!roleIds.has(roleId));
+      roleIds.add(roleId);
+      assert.deepEqual(resources[roleId].Properties.AssumeRolePolicyDocument.Statement, [{
+        Action: "sts:AssumeRole", Effect: "Allow",
+        Principal: { Service: "ecs-tasks.amazonaws.com" },
+        Condition: {
+          StringEquals: { "aws:SourceAccount": raw.account },
+          ArnLike: { "aws:SourceArn": { "Fn::Join": ["", ["arn:", { Ref: "AWS::Partition" }, `:ecs:${raw.region}:${raw.account}:*`]] } }
+        }
+      }]);
+    }
+    const expected = raw.mongo.identities[orgRole as keyof typeof raw.mongo.identities];
+    assert.deepEqual(task.ContainerDefinitions[0].Environment.filter((item: { Name: string }) =>
+      item.Name === "MONGODB_EXPECTED_USERNAME"), [{ Name: "MONGODB_EXPECTED_USERNAME", Value: expected.username }]);
+    const executionStatements = statementsFor(executionIdentity);
+    const secretAllows = executionStatements.filter(statement => statement.Action.includes("secretsmanager:"));
+    assert.deepEqual(secretAllows, [{ Action: "secretsmanager:GetSecretValue", Effect: "Allow", Resource: expected.arn,
+      Condition: { StringEquals: { "secretsmanager:VersionId": expected.version } } }]);
+    assert.ok(viaSecrets.PolicyDocument.Statement.some((statement: { Condition: { ArnEquals: Record<string, unknown> } }) =>
+      JSON.stringify(statement.Condition.ArnEquals["aws:PrincipalArn"]) === JSON.stringify(task.ExecutionRoleArn)));
+    const taskStatements = statementsFor(taskIdentity);
+    assert.ok(taskStatements.some(statement => statement.Effect === "Deny" && statement.Action.includes("sts:AssumeRole*")));
+    if (orgRole !== "credential") {
+      assert.ok(taskStatements.some(statement => statement.Effect === "Deny" &&
+        statement.Action.includes("secretsmanager:*") && statement.Action.includes("kms:Decrypt")));
+      assert.doesNotMatch(JSON.stringify(viaSecrets.PolicyDocument), new RegExp(taskIdentity, "u"));
+    }
+    assert.equal(JSON.stringify(viaQueue.PolicyDocument).includes(taskIdentity), ["publisher", "execution"].includes(orgRole));
+    for (const name of ["OperatorPolicy", "ScheduleReconciliation", "ArtifactsCleanup", "ArtifactsRead"]) {
+      assert.ok(!JSON.stringify(resources[taskIdentity].Properties.ManagedPolicyArns ?? []).includes(name));
+    }
+  }
+  assert.equal(roleIds.size, 8);
+  for (const endpoint of endpoints) {
+    assert.ok(endpoint.PolicyDocument.Statement.length > 0);
+    assert.ok(endpoint.PolicyDocument.Statement.every((statement: { Action: unknown }) => statement.Action !== "*"));
+  }
 });

@@ -1,3 +1,4 @@
+import { TimestampDto } from "./timestamp";
 import { JiraProjectKeyDto } from "./jira-write";
 import { z } from "zod";
 import { WorkspaceRoles, awsReadCapabilities, toolPolicyEffects } from "@agentcontext/domain";
@@ -34,8 +35,8 @@ const policyInput = z.object({
 const validApproval = (policy: z.infer<typeof policyInput>) => !policy.approval || policy.effect === "approval-required";
 export const ToolPolicyInputDto = policyInput.refine(validApproval, "Approval settings require an approval policy");
 const policyRecord = policyInput.extend({
-  id, organisationId: id, workspaceId: id, revision, createdBy: id, createdAt: z.string().datetime(),
-  updatedBy: id, updatedAt: z.string().datetime()
+  id, organisationId: id, workspaceId: id, revision, createdBy: id, createdAt: TimestampDto,
+  updatedBy: id, updatedAt: TimestampDto
 }).strict();
 export const ToolPermissionPolicyDto = policyRecord.refine(validApproval, "Invalid approval configuration");
 export const ToolPolicyUpdateDto = z.object({ expectedRevision: revision, policy: ToolPolicyInputDto }).strict();

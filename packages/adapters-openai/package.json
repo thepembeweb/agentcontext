@@ -21,8 +21,7 @@
     "@agentcontext/domain": "workspace:*",
     "@agentcontext/ports": "workspace:*",
     "openai": "7.68.0",
-    "zod": "3.25.76",
-    "zod-to-json-schema": "3.25.0"
+    "zod": "4.6.7"
   },
   "devDependencies": {
     "@agentcontext/demo-runtime": "workspace:*",

@@ -1,3 +1,5 @@
+import { ModelSearchQueryDto } from "./model-gateway";
+import { TimestampDto } from "./timestamp";
 import { GuardedQuestionDto } from "./execution-input";
 import { z } from "zod";
 import { awsSetupRegions, inspectText, lambdaMetrics, lambdaResourcePattern, lambdaStatistics } from "@agentcontext/domain";
@@ -18,7 +20,7 @@ export const TaskInvestigationInputDto = InvestigationInputDto.pick({ question: 
   taskInstructions: TaskInstructionsDto
 });
 export const ProtectedInvestigationInputDto = z.union([InvestigationInputDto, TaskInvestigationInputDto]);
-export const PublishedSearchInputDto = z.object({ query: z.string().trim().min(1).max(240) }).strict();
+export const PublishedSearchInputDto = z.object({ query: ModelSearchQueryDto }).strict();
 export const PublishedSearchOutputDto = z.object({
   citations: z.array(KnowledgeCitationDto.extend({
     excerpt: z.string().min(1).max(1200)
@@ -41,7 +43,7 @@ const chart = z.object({
 }).strict();
 export const InvestigationReportDto = z.object({
   kind: z.literal("lambda-investigation"), mode: z.enum(["simulated-graph", "browser-replay"]), version: z.literal(1), synthetic: z.literal(true),
-  id: z.string().max(160), executionId: evidenceId, observedAt: z.string().datetime(),
+  id: z.string().max(160), executionId: evidenceId, observedAt: TimestampDto,
   question: InvestigationInputDto.shape.question, objective: z.enum(["duration", "errors", "throttling", "configuration", "telemetry", "knowledge", "unsupported"]),
   status: z.enum(["observed", "partial", "insufficient", "clarification"]), summary: text,
   resources: z.array(LambdaResourceDto).max(8), incident: LambdaWindowDto.nullable(), baseline: LambdaWindowDto.nullable(),

@@ -1,3 +1,4 @@
+import { TimestampDto } from "@agentcontext/contracts/timestamp";
 import { z } from "zod";
 import { awsProjectionSeal } from "./aws-projection";
 import { githubEvidenceSeal } from "./github-evidence";
@@ -12,7 +13,7 @@ const id = z.string().min(1).max(128);
 const count = z.number().int().nonnegative().safe();
 const positive = count.positive();
 const digest = z.string().regex(/^[a-f0-9]{64}$/u);
-const time = z.string().datetime();
+const time = TimestampDto;
 const tenant = z.object({ schemaVersion: z.literal(1), organisationId: id, workspaceId: id }).strict();
 const scoped = tenant.extend({ executionId: id, simulationGeneration: positive });
 const owner = scoped.extend({ principalId: id, sessionId: id });

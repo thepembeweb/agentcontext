@@ -1,13 +1,18 @@
+import { TimestampDto } from "./timestamp";
 import { z } from "zod";
 import { fitsUtf8, guardrailLimits, inspectJson, ModelFailureCodes, ModelUsageSources, ProviderAttemptFailureCodes } from "@agentcontext/domain";
 import type { ModelExposure, ModelJson, ModelJsonObject, ModelLimits, ModelResult, ProviderModelAttempt } from "@agentcontext/domain";
 import { CompositionSnapshotDto, ModelCapabilitiesDto, ToolDefinitionDto, VersionedReferenceDto } from "./agent-composition";
 
+// The provider projection authorizes this specific normalization; the gateway still validates its result.
+export const trimModelSearchQuery = (query: string) => query.trim();
+export const ModelSearchQueryDto = z.string().overwrite(trimModelSearchQuery).min(1).max(240);
+
 const id = z.string().min(1).max(128).regex(/^[a-zA-Z0-9][a-zA-Z0-9_.:-]*$/);
 export const ModelCallIdDto = id;
 const text = z.string().min(1).max(guardrailLimits.messageBytes).refine(s => fitsUtf8(s, guardrailLimits.messageBytes));
 const uint = z.number().int().min(0).max(Number.MAX_SAFE_INTEGER);
-const timestamp = z.string().datetime();
+const timestamp = TimestampDto;
 const failureCode = z.enum(ModelFailureCodes);
 
 const isJson = (value: unknown): value is ModelJson => inspectJson(value, guardrailLimits.checkpointBytes) === "allow";

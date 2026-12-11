@@ -1,14 +1,15 @@
+import { TimestampDto } from "./timestamp";
 import { z } from "zod";
 import { ExecutionStatuses, traceStages } from "@agentcontext/domain/execution";
 import { ToolInvocationIdDto, ToolAttemptIdDto } from "./execution-recovery";
 import { ConnectorRestrictionsDto } from "./connector-governance";
 import {
   safeContent, reportFormats, taskConditionTransitions, taskStatuses, taskVerdicts, toolPolicyReasons, toolPolicyEffects, ConnectorAccessModes, GrantEffects, GrantSubjects, GrantablePermissions, MembershipStatuses, OrganisationRoles, OrganisationStatuses,
-  Permissions, PublicationPolicies, ResourcePermissionMap, ResourceTypes, UserStatuses, WorkspaceRoles, WorkspaceStatuses, WorkspaceTypes
+  Permissions, PublicationPolicies, type ResourceGrant, ResourcePermissionMap, ResourceTypes, UserStatuses, WorkspaceRoles, WorkspaceStatuses, WorkspaceTypes
 } from "@agentcontext/domain";
 
 const id = z.string().min(1).max(128);
-const timestamp = z.string().datetime();
+const timestamp = TimestampDto;
 const name = z.string().trim().min(1).max(100);
 
 export const OrganisationConnectorPolicyDto = z.object({
@@ -88,32 +89,37 @@ export const WorkspaceMembershipDto = z.object({
   updatedAt: timestamp
 }).strict();
 
-export const ResourceGrantDto = z.object({
-  id,
-  workspaceId: id,
-  resourceType: z.enum(ResourceTypes),
-  resourceId: id,
-  subjectType: z.enum(GrantSubjects),
-  subjectId: id,
-  actions: z.array(z.enum(GrantablePermissions)).min(1),
-  effect: z.enum(GrantEffects),
-  createdBy: id,
-  createdAt: timestamp,
-  expiresAt: timestamp.nullable()
-}).strict().superRefine((grant, ctx) => {
-  if (grant.actions.some((action) => !ResourcePermissionMap[grant.resourceType].includes(action)) ||
+export const GrantActionDto = z.enum(GrantablePermissions);
+export const GrantSubjectDto = z.enum(GrantSubjects);
+export const GrantEffectDto = z.enum(GrantEffects);
+
+const maxGrantActions = Math.max(...Object.values(ResourcePermissionMap).map(actions => actions.length));
+const grantActions = z.array(GrantActionDto).min(1).max(maxGrantActions);
+
+const grantFields = {
+  resourceType: z.enum(ResourceTypes), resourceId: id, subjectType: GrantSubjectDto, subjectId: id,
+  actions: grantActions, effect: GrantEffectDto
+};
+type GrantInput = Omit<ResourceGrant, "id" | "workspaceId" | "createdBy" | "createdAt">;
+
+function checkGrant(grant: GrantInput, ctx: z.RefinementCtx) {
+  if (grant.actions.some(action => !ResourcePermissionMap[grant.resourceType].includes(action)) ||
       new Set(grant.actions).size !== grant.actions.length) {
-    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["actions"], message: "Invalid actions for resource type" });
+    ctx.addIssue({ code: "custom", path: ["actions"], message: "Invalid actions for resource type" });
   }
-  if (grant.subjectType === "workspace-role" && !WorkspaceRoles.some((role) => role === grant.subjectId)) {
-    ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["subjectId"], message: "Invalid workspace role" });
+  if (grant.subjectType === "workspace-role" && !WorkspaceRoles.some(role => role === grant.subjectId)) {
+    ctx.addIssue({ code: "custom", path: ["subjectId"], message: "Invalid workspace role" });
   }
-});
+}
+
+export const ResourceGrantDto = z.object({
+  id, workspaceId: id, ...grantFields, createdBy: id, createdAt: timestamp, expiresAt: timestamp.nullable()
+}).strict().superRefine(checkGrant) satisfies z.ZodType<ResourceGrant>;
 
 const auditId = z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/u);
 const auditCount = z.number().int().safe().nonnegative(), auditRevision = auditCount.positive();
 const policyStage = z.enum(traceStages);
-const auditMetadata: z.ZodType<import("@agentcontext/domain").AuditEvent["metadata"], z.ZodTypeDef, unknown> = z.object({
+const auditMetadata: z.ZodType<import("@agentcontext/domain").AuditEvent["metadata"]> = z.object({
   generation: auditRevision, revision: auditCount,
   role: z.enum(WorkspaceRoles), workspaceType: z.enum(WorkspaceTypes), permission: z.enum(Permissions), reasonCode: z.string().regex(/^[A-Z_]{1,64}$/u),
   previousConnectorAccessMode: z.enum(ConnectorAccessModes), connectorAccessMode: z.enum(ConnectorAccessModes),
@@ -214,13 +220,12 @@ export const UpdateUserInput = z.object({
 }).strict().refine((value) => Object.keys(value).length > 0, "At least one field is required");
 export const ResetCredentialResponse = z.object({ data: z.object({ temporaryPassword: z.string().min(12).max(128) }).strict() }).strict();
 export const CreateGrantInput = z.object({
-  resourceType: z.enum(ResourceTypes), resourceId: id, subjectType: z.enum(GrantSubjects), subjectId: id,
-  actions: z.array(z.enum(GrantablePermissions)).min(1), effect: z.enum(GrantEffects), expiresAt: timestamp.nullable()
-}).strict();
+  ...grantFields, expiresAt: timestamp.nullable()
+}).strict().superRefine(checkGrant) satisfies z.ZodType<GrantInput>;
 export const GrantResponse = z.object({ data: ResourceGrantDto }).strict();
 export const GrantsResponse = z.object({ data: z.array(ResourceGrantDto) }).strict();
 export const EvaluatePermissionInput = z.object({
-  userId: id, resourceType: z.enum(ResourceTypes), resourceId: id, action: z.enum(GrantablePermissions)
+  userId: id, resourceType: z.enum(ResourceTypes), resourceId: id, action: GrantActionDto
 }).strict();
 export const DecisionResponse = z.object({
   data: z.object({
@@ -234,8 +239,8 @@ export const PermissionsResponse = z.object({
   }).strict()
 }).strict();
 export const AuditQuery = z.object({
-  offset: z.coerce.number().int().min(0).max(1000000).default(0),
-  limit: z.coerce.number().int().min(1).max(100).default(50),
+  offset: z.coerce.number<number>().int().min(0).max(1000000).default(0).meta({ nullable: true }),
+  limit: z.coerce.number<number>().int().min(1).max(100).default(50),
   workspaceId: id.optional(), action: z.string().min(1).max(128).optional(),
   outcome: AuditEventDto.shape.outcome.optional(), resourceType: z.string().min(1).max(128).optional(), resourceId: id.optional()
 }).strict();
