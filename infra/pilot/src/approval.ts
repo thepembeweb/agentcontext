@@ -11,10 +11,8 @@ const recordSchema = z.object({
   configSha256: sha256,
   proposalSha256: sha256
 }).strict();
-const proposalSchema = z.object({
-  Metadata: z.object({
-    PilotProposal: z.object({ candidate: gitSha, configSha256: sha256, stackName: z.string() }).strict()
-  }).passthrough(),
+const proposalIdentitySchema = z.object({ candidate: gitSha, configSha256: sha256, stackName: z.string() }).strict();
+const lockedTemplateSchema = z.object({
   Parameters: z.object({
     DeploymentApproval: z.object({ Type: z.literal("String"), Default: z.literal("review-only"),
       AllowedValues: z.tuple([z.literal("review-only")]) }).passthrough()
@@ -31,6 +29,19 @@ const proposalSchema = z.object({
   Resources: z.record(z.string(), z.unknown()).refine(resources => Object.keys(resources).length > 0),
   Outputs: z.record(z.string(), z.unknown())
 }).passthrough();
+
+const proposalSchema = lockedTemplateSchema.extend({
+  Metadata: z.object({ PilotProposal: proposalIdentitySchema }).passthrough()
+});
+const reviewTemplateSchema = lockedTemplateSchema.extend({
+  Metadata: z.object({ PilotProposal: proposalIdentitySchema.optional() }).passthrough().optional()
+});
+
+export function parseLockedProposal(raw: unknown) {
+  const result = reviewTemplateSchema.safeParse(raw);
+  if (!result.success) throw new Error("Expected an intact, locked deployment proposal");
+  return result.data;
+}
 
 // JSON object field order is immaterial. Array order remains part of the identity.
 export function canonicalJson(value: unknown): string {

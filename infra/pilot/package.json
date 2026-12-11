@@ -6,6 +6,7 @@
   "scripts": {
     "build": "tsc --noEmit",
     "test": "tsx --test test/*.test.ts",
+    "test:readiness": "tsc -p tsconfig.operations.json && tsx --test operations/readiness.test.ts",
     "review": "cdk synth --strict --no-lookups --output dist/review -c config=review.json --quiet",
     "verify": "pnpm build && pnpm test && pnpm review && node scripts/verify-review.mjs"
   },
