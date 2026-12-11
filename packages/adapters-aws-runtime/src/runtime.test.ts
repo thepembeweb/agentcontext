@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { PassThrough, Readable } from "node:stream";
 import { describe, expect, it, vi } from "vitest";
-import { GetBucketVersioningCommand, GetPublicAccessBlockCommand, PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
+import { DeleteObjectCommand, GetBucketVersioningCommand, GetObjectCommand, GetPublicAccessBlockCommand, HeadObjectCommand,
+  PutObjectCommand, S3Client } from "@aws-sdk/client-s3";
 import { CreateScheduleCommand, DeleteScheduleCommand, GetScheduleCommand, ListSchedulesCommand, SchedulerClient,
   UpdateScheduleCommand, type CreateScheduleCommandInput } from "@aws-sdk/client-scheduler";
 import { EventBridgeSchedules, S3ArtifactStorage, type DesiredSchedule } from "./index";
@@ -95,6 +96,9 @@ describe("provider boundaries", () => {
         writes++;
         throw Error("uncertain");
       }
+      expect(command).toBeInstanceOf(GetObjectCommand);
+      expect(command.input).toMatchObject({ ExpectedBucketOwner: account, Key: expect.stringContaining(identity.storageRef + "/" + identity.digest) });
+      expect(command.input).not.toHaveProperty("VersionId");
       return { Body: Readable.from([stored]), VersionId: "version-1", ContentType: "application/json", ContentLength: stored.length, ServerSideEncryption: "AES256" };
     });
     const storage = await S3ArtifactStorage.open({ deployment: config.deployment, region: config.region, scope, bucket: "private-bucket", accountId: account },client);
@@ -107,6 +111,35 @@ describe("provider boundaries", () => {
     expect((await storage.prepare({ ...identity, storageRef: "../x" },bytes.toString()))(() => true)).toBe("integrity");
     expect(writes).toBe(1);
     storage.close();
+  });
+
+  it("uses current-object HEAD for inventory and sends a native S3 version only for cleanup", async () => {
+    const client = new S3Client({});
+    let error: string | undefined;
+    vi.spyOn(client, "send").mockImplementation(async command => {
+      if (command instanceof GetPublicAccessBlockCommand) return access;
+      if (command instanceof GetBucketVersioningCommand) return { Status: "Enabled" };
+      expect(command.input).toMatchObject({ ExpectedBucketOwner: account, Key: expect.stringContaining(identity.storageRef + "/" + identity.digest) });
+      if (command instanceof HeadObjectCommand) {
+        expect(command.input).not.toHaveProperty("VersionId");
+        if (error) throw Object.assign(Error(), { name: error });
+        return { VersionId: "native-version", ContentLength: identity.size, ContentType: "application/json" };
+      }
+      expect(command).toBeInstanceOf(DeleteObjectCommand);
+      expect(command.input).toHaveProperty("VersionId", "native-version");
+      return {};
+    });
+    const storage = await S3ArtifactStorage.open({ deployment: config.deployment, region: config.region, scope,
+      bucket: "private-bucket", accountId: account }, client);
+    try {
+      const version = await storage.currentObjectVersion(identity);
+      expect(version).toBe("native-version");
+      await storage.removeObjectVersion(identity, version!);
+      error = "NotFound";
+      expect(await storage.currentObjectVersion(identity)).toBeNull();
+      error = "AccessDenied";
+      await expect(storage.currentObjectVersion(identity)).rejects.toThrow("Artifact object inspection unavailable");
+    } finally { storage.close(); }
   });
 
   it("fails closed when bucket versioning changes or the provider denies a write", async () => {

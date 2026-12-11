@@ -16,13 +16,20 @@ const configuration = z.object({
   appName: z.string().regex(/^[A-Za-z0-9_-]{1,64}$/u).default("agentcontext"),
   connectMS: setting(50,60000).default(5000), selectMS: setting(50,60000).default(5000),
   operationMS: setting(100,60000).default(10000), transactionMS: setting(100,55000).default(20000),
-  minPool: setting(0,100).default(0), maxPool: setting(1,100).default(10), retries: setting(0,8).default(3)
+  minPool: setting(0,100).default(0), maxPool: setting(1,100).default(10), retries: setting(0,8).default(3),
+  requireTls: z.boolean().default(false)
 }).strict().refine(c => c.minPool <= c.maxPool);
 export type MongoSettings = z.input<typeof configuration>;
 export function settings(input: unknown) {
   const parsed = configuration.safeParse(input);
   if (!parsed.success) fail("invalid_input");
   return parsed.data;
+}
+export function pilotMongoSettings(env: NodeJS.ProcessEnv) {
+  return settings({
+    uri: env.MONGODB_URI, database: env.MONGODB_DATABASE, environment: "production", requireTls: true,
+    connectMS: env.MONGODB_CONNECT_MS, selectMS: env.MONGODB_SELECT_MS, operationMS: env.MONGODB_OPERATION_MS
+  });
 }
 type Observer = (event: Diagnostic) => void;
 
@@ -43,6 +50,10 @@ export class MongoInfrastructure {
       let runtime: MongoInfrastructure | undefined;
       try {
         if (client.options.timeoutMS !== undefined) fail("invalid_input");
+        const { tls, rejectUnauthorized, checkServerIdentity, tlsInsecure } = client.options;
+        // The driver normalizes the URI's certificate and hostname bypass options into TLS options.
+        if (config.requireTls && (!tls || rejectUnauthorized === false || checkServerIdentity || tlsInsecure ||
+            process.env.NODE_TLS_REJECT_UNAUTHORIZED === "0")) fail("invalid_input");
         await client.connect();
         const db = client.db(config.database);
         const hello = await db.command({ hello: 1 });

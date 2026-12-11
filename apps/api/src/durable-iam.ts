@@ -83,6 +83,7 @@ type Options = { organisationId: string; origin: string; clock?: Clock; ids?: Id
   knowledge?: ControlledKnowledgeOptions; execution?: DurableExecutionDependencies;
   composeAwsSetup?: (runtime: MongoInfrastructure, clock: Clock, ids: IdGenerator) => Promise<AwsSetupService<Attribution>>;
   trustLoopbackProxy?: boolean;
+  pilotIngress?: boolean;
   tls?: import("node:https").ServerOptions;
   credentialBoundary?: "ordinary" | "session-issuer";
   githubAgent?: GitHubAgentOptions;
@@ -573,8 +574,16 @@ export async function openDurableIam(config: MongoSettings, options: Options) {
       }
     }
     const app = Fastify({ logger: false, bodyLimit: MAX_BODY_BYTES,genReqId: () => ids.next("request"),
-      trustProxy: options.trustLoopbackProxy ? "loopback" : false,...(options.tls && { https: options.tls }) });
+      trustProxy: options.pilotIngress ? 1 : options.trustLoopbackProxy ? "loopback" : false,
+      ...(options.tls && { https: options.tls }) });
     app.addHook("onClose",() => runtime.close());
+    if (options.pilotIngress) {
+      app.get("/healthz", async () => ({ status: "alive" }));
+      app.get("/readyz", async (_request, reply) => {
+        try { await runtime.db.command({ ping: 1 }, { timeoutMS: 2500 }); return { status: "ready" }; }
+        catch { return reply.code(503).send({ status: "unavailable" }); }
+      });
+    }
     app.setErrorHandler((error,req,reply) => {
       const status = error.statusCode === 413 ? 413 : error.statusCode === 415 ? 415 : error.statusCode === 400 ? 400 : 500;
       return reply.code(status).send(ApiError.parse({ code: status === 413 ? "PAYLOAD_TOO_LARGE" : status === 415 ? "UNSUPPORTED_MEDIA_TYPE" :

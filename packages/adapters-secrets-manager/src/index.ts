@@ -1,11 +1,12 @@
 import { CreateSecretCommand, DeleteSecretCommand, DescribeSecretCommand, GetSecretValueCommand, ListSecretVersionIdsCommand,
   PutSecretValueCommand, SecretsManagerClient, UpdateSecretVersionStageCommand } from "@aws-sdk/client-secrets-manager";
 import { z } from "zod";
+import { secretManagerRegions } from "./regions";
 import { awsReference, SecretFailure, validateMaterial, type FailureCode, type SecretInspector, type SecretMaterial,
   type SecretReader, type SecretReference, type SecretRetirement, type SecretWriter } from "@agentcontext/credential-management";
 
 const config = z.object({
-  region: z.enum(["eu-west-1","us-east-1","us-west-2"]), account: z.string().regex(/^\d{12}$/u),
+  region: z.enum(secretManagerRegions), account: z.string().regex(/^\d{12}$/u),
   environment: z.string().regex(/^[a-z][a-z0-9-]{0,31}$/u), mode: z.enum(["live","local-test"]),
   kmsKeyArn: z.string().optional(), timeoutMs: z.number().int().min(100).max(15000).default(5000)
 }).strict();
@@ -194,3 +195,4 @@ export function secretRetirement(settings: Settings, observe?: Observer,pilot?: 
     });
   } };
 }
+export { pilotBootstrapKeyReader } from "./pilot-bootstrap";

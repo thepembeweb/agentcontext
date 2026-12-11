@@ -8,7 +8,7 @@ import { MongoAuditEvents, MongoResourceGroups, WriteBoundary, type Authority } 
 export { MongoSuspensionRecovery, type SuspensionClaim } from "./suspension-recovery";
 export { verifyGitHubAcceptanceDatabaseRoles } from "./github-acceptance-roles";
 export { gitHubWorkspaceContentRevision } from "./github-iam-fence";
-export { MongoInfrastructure, settings } from "./connection";
+export { MongoInfrastructure, pilotMongoSettings, settings } from "./connection";
 export { PersistenceError } from "./errors";
 export { MongoExecutionOutbox } from "./outbox";
 export { MongoArtifacts } from "./task-artifacts";

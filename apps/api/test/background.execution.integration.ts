@@ -1,5 +1,5 @@
 import { generateKeyPairSync, sign } from "node:crypto";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { IamState, MongoExecutionOutbox, MongoExecutionTools, MongoTriggers, PersistenceError, fingerprint } from "@agentcontext/adapters-mongodb";
 import { apiContract } from "@agentcontext/contracts";
 import { ExecutionRecordDto } from "@agentcontext/contracts/execution";
@@ -10,6 +10,7 @@ import { timestamp } from "../../../packages/adapters-mongodb/test/fixtures";
 import { durableTaskAdmission, taskWebhookSigningData } from "../src/task-background-admission";
 import { grantTaskBackground, reviewTaskBackground, revokeTaskBackground, taskWebhookEndpoint } from "../src/task-background-authority";
 import { openDurableIam } from "../src/durable-iam";
+import { composeExecution as composePilotExecution } from "../src/pilot-execution";
 import { openDurableExecution, type DurableExecutionDependencies } from "../src/durable-execution";
 import { limits, startFixture } from "./queue-execution-fixture";
 
@@ -104,6 +105,11 @@ it("admits one concurrent Scheduler occurrence after owner logout and recovers a
     const outbox = new MongoExecutionOutbox(f.runtime,f.deps.clock);
     const principal = await outbox.resolve({ executionId: id,simulationGeneration: 1 },queue!.logicalId);
     expect(principal?.sessionId).toBe(grant.principalId);
+    vi.stubEnv("AGENTCONTEXT_PILOT","true");
+    try {
+      const pilot = await openDurableExecution(f.runtime,principal!,1,composePilotExecution());
+      await expect(pilot.store.recoverEligibility(id)).rejects.toMatchObject({ code: "unavailable" });
+    } finally { vi.unstubAllEnvs(); }
     const worker = await openDurableExecution(f.runtime,principal!,1,f.deps);
     for (const delivery of ["queue","foreground"] as const)
       await expect(worker.store.create(execution,undefined,undefined,delivery)).rejects.toMatchObject({ code: "invalid_input" });
