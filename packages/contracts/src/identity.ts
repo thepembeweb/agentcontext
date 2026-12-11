@@ -88,8 +88,12 @@ export const WorkspaceMembershipDto = z.object({
   updatedAt: timestamp
 }).strict();
 
+export const GrantActionDto = z.enum(GrantablePermissions);
+export const GrantSubjectDto = z.enum(GrantSubjects);
+export const GrantEffectDto = z.enum(GrantEffects);
+
 const maxGrantActions = Math.max(...Object.values(ResourcePermissionMap).map(actions => actions.length));
-const boundedGrantActions = z.array(z.enum(GrantablePermissions)).min(1).max(maxGrantActions);
+const boundedGrantActions = z.array(GrantActionDto).min(1).max(maxGrantActions);
 // Zod 3 still walks oversized arrays after reporting a max violation. Abort before parsing elements.
 const grantActions = z.preprocess((value, ctx) => {
   if (Array.isArray(value) && value.length > maxGrantActions) {
@@ -100,8 +104,8 @@ const grantActions = z.preprocess((value, ctx) => {
 }, boundedGrantActions) as z.ZodEffects<typeof boundedGrantActions, z.output<typeof boundedGrantActions>, z.input<typeof boundedGrantActions>>;
 
 const grantFields = {
-  resourceType: z.enum(ResourceTypes), resourceId: id, subjectType: z.enum(GrantSubjects), subjectId: id,
-  actions: grantActions, effect: z.enum(GrantEffects)
+  resourceType: z.enum(ResourceTypes), resourceId: id, subjectType: GrantSubjectDto, subjectId: id,
+  actions: grantActions, effect: GrantEffectDto
 };
 type GrantInput = Omit<ResourceGrant, "id" | "workspaceId" | "createdBy" | "createdAt">;
 
@@ -228,7 +232,7 @@ export const CreateGrantInput: z.ZodType<GrantInput> = z.object({
 export const GrantResponse = z.object({ data: ResourceGrantDto }).strict();
 export const GrantsResponse = z.object({ data: z.array(ResourceGrantDto) }).strict();
 export const EvaluatePermissionInput = z.object({
-  userId: id, resourceType: z.enum(ResourceTypes), resourceId: id, action: z.enum(GrantablePermissions)
+  userId: id, resourceType: z.enum(ResourceTypes), resourceId: id, action: GrantActionDto
 }).strict();
 export const DecisionResponse = z.object({
   data: z.object({
