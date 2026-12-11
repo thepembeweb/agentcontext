@@ -6,7 +6,7 @@ import { MongoConnectorMigrations } from "./connector-migration";
 import { verifyFoundation } from "./migrations";
 import { MongoAuditEvents, MongoResourceGroups, WriteBoundary, type Authority } from "./records";
 export { MongoSuspensionRecovery, type SuspensionClaim } from "./suspension-recovery";
-export { verifyPilotMongoIsolation } from "./pilot-roles";
+export { pilotMongoRole, verifyPilotMongoIsolation } from "./pilot-roles";
 export { verifyGitHubAcceptanceDatabaseRoles } from "./github-acceptance-roles";
 export { gitHubWorkspaceContentRevision } from "./github-iam-fence";
 export { MongoInfrastructure, pilotMongoSettings, settings } from "./connection";

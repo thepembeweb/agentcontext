@@ -83,7 +83,7 @@ type Options = { organisationId: string; origin: string; clock?: Clock; ids?: Id
   knowledge?: ControlledKnowledgeOptions; execution?: DurableExecutionDependencies;
   composeAwsSetup?: (runtime: MongoInfrastructure, clock: Clock, ids: IdGenerator) => Promise<AwsSetupService<Attribution>>;
   trustLoopbackProxy?: boolean;
-  pilotIngress?: { proxyCidr: string };
+  pilotIngress?: { proxyCidr: string; expectedUsername: string | undefined };
   tls?: import("node:https").ServerOptions;
   credentialBoundary?: "ordinary" | "session-issuer";
   githubAgent?: GitHubAgentOptions;
@@ -105,8 +105,10 @@ export async function openDurableIam(config: MongoSettings, options: Options) {
     ...(options.knowledge.githubSources && { githubSources: options.knowledge.githubSources.map(channel => ({ ...channel })) }),
     ...(options.knowledge.canonicalGitHubSources && { canonicalGitHubSources: { ...options.knowledge.canonicalGitHubSources } }) };
   try {
+    if (options.pilotIngress) {
+      await verifyPilotMongoIsolation(runtime.db, { workload: "api", expectedUsername: options.pilotIngress.expectedUsername });
+    }
     await verifyFoundation(runtime.db);
-    if (options.pilotIngress) await verifyPilotMongoIsolation(runtime.db, "api");
     const roleDigest = options.credentialBoundary && await verifyGitHubAcceptanceDatabaseRoles(runtime.db,[
       options.credentialBoundary === "ordinary" ? "github-acceptance-ordinary" : "github-acceptance-authentication"
     ]);

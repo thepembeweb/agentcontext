@@ -31,6 +31,12 @@ test("unsafe config is rejected before constructing resources", () => {
     { provider: { kind: "aws-secrets-manager", namespace: "internal", tenantHex: "11", keys: [] } }
   ];
   for (const patch of invalid) assert.throws(() => parsePilotConfig({ ...sample(), ...patch }));
+
+  const raw = sample();
+  for (const username of [raw.mongo.identities.api.username, "", "user:password", "UPPERCASE"]) {
+    raw.mongo.identities.credential.username = username;
+    assert.throws(() => parsePilotConfig(raw), /mongo\.identities\.credential\.username/u);
+  }
   const secret = "mongodb://user:private-value@localhost/?tls=true";
   assert.throws(() => parsePilotConfig({ ...sample(), uri: secret }), error =>
     error instanceof Error && !error.message.includes(secret));

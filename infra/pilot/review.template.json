@@ -3593,6 +3593,10 @@
         "Value": "agentcontext_pilot"
        },
        {
+        "Name": "MONGODB_EXPECTED_USERNAME",
+        "Value": "pilot_api"
+       },
+       {
         "Name": "MONGODB_CONNECT_MS",
         "Value": "5000"
        },
@@ -4149,6 +4153,10 @@
         "Value": "agentcontext_pilot"
        },
        {
+        "Name": "MONGODB_EXPECTED_USERNAME",
+        "Value": "pilot_publisher"
+       },
+       {
         "Name": "MONGODB_CONNECT_MS",
         "Value": "5000"
        },
@@ -4696,6 +4704,10 @@
        {
         "Name": "MONGODB_DATABASE",
         "Value": "agentcontext_pilot"
+       },
+       {
+        "Name": "MONGODB_EXPECTED_USERNAME",
+        "Value": "pilot_execution"
        },
        {
         "Name": "MONGODB_CONNECT_MS",
@@ -5262,6 +5274,10 @@
        {
         "Name": "MONGODB_DATABASE",
         "Value": "agentcontext_pilot"
+       },
+       {
+        "Name": "MONGODB_EXPECTED_USERNAME",
+        "Value": "pilot_credential"
        },
        {
         "Name": "MONGODB_CONNECT_MS",

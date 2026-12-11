@@ -15,6 +15,8 @@ async function main() {
   const [role,executionId,generation,epoch,operation] = process.argv.slice(2);
   if (!role || !["publisher","worker","health","reconcile"].includes(role)) throw Error("Invalid queue role");
   const env = process.env;
+  const pilot = env.AGENTCONTEXT_PILOT === "true";
+  if (pilot && role !== "publisher" && role !== "worker") throw Error("Queue role unavailable in pilot");
   const queue = new SqsExecutionQueue(queueSettings({ queueUrl: env.EXECUTION_QUEUE_URL,dlqUrl: env.EXECUTION_DLQ_URL,
     region: env.AWS_REGION,localEndpoint: env.EXECUTION_LOCAL_ENDPOINT,waitSeconds: env.QUEUE_POLL_SECONDS,
     visibilitySeconds: env.QUEUE_VISIBILITY_SECONDS,maxReceives: env.QUEUE_MAX_RECEIVES,timeoutMs: env.QUEUE_TIMEOUT_MS }));
@@ -37,7 +39,6 @@ async function main() {
     console.log(JSON.stringify({ role,identity,event: name,count,...(role === "worker" && { activeDeliveries }),...fields }));
   }
   event("queue_configured");
-  const pilot = env.AGENTCONTEXT_PILOT === "true";
   const runtime = await MongoInfrastructure.open(pilot ? pilotMongoSettings(env) :
     settings({ uri: env.MONGODB_URI,database: env.MONGODB_DATABASE,environment: env.MONGODB_ENVIRONMENT }));
   let readiness: Server | undefined;
@@ -66,10 +67,11 @@ async function main() {
   if (process.send) process.on("message",supervise);
   process.on("SIGTERM",stop); process.on("SIGINT",stop);
   try {
-    await verifyFoundation(runtime.db);
-    if (pilot && (role === "publisher" || role === "worker")) {
-      await verifyPilotMongoIsolation(runtime.db, role === "publisher" ? "publisher" : "execution");
+    if (pilot) {
+      await verifyPilotMongoIsolation(runtime.db, { workload: role === "publisher" ? "publisher" : "execution",
+        expectedUsername: env.MONGODB_EXPECTED_USERNAME });
     }
+    await verifyFoundation(runtime.db);
     event("mongo_ready");
     const health = await queue.health();
     event("queue_ready",health);

@@ -2,14 +2,104 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, writeFileSync } from "node:fs";
 import { pathToFileURL } from "node:url";
 import { currentCandidate, proposalIdentity } from "./approval";
-import { bootstrapReferences, parsePilotConfig, roles, type PilotConfig } from "./config";
+import { bootstrapReferences, parsePilotConfig, roles, type PilotConfig, type PilotRole } from "./config";
 
 type Read = (service: string, command: string, ...args: string[]) => unknown;
 type Section = { status: "observed"; data: unknown } | { status: "unavailable" };
 
 const taskFields = "{arn:taskDefinitionArn,cpu:cpu,memory:memory,network:networkMode,pid:pidMode,ipc:ipcMode,roles:[taskRoleArn,executionRoleArn],platform:runtimePlatform,storage:ephemeralStorage,volumes:volumes[].{name:name,host:host,efs:efsVolumeConfiguration.fileSystemId},containers:containerDefinitions[].{name:name,image:image,user:user,readonly:readonlyRootFilesystem,privileged:privileged,mounts:mountPoints,volumesFrom:volumesFrom,linux:linuxParameters,ports:portMappings,stopTimeout:stopTimeout,secretReferences:secrets[].{name:name,reference:valueFrom}}}";
-const serviceFields = "services[].{arn:serviceArn,definition:taskDefinition,status:status,desired:desiredCount,running:runningCount,exec:enableExecuteCommand,network:networkConfiguration,serviceConnect:serviceConnectConfiguration.enabled,deployments:deployments[].{status:status,definition:taskDefinition,running:runningCount}}";
-const tasksFields = "tasks[].{arn:taskArn,definition:taskDefinitionArn,platform:platformVersion,status:lastStatus,health:healthStatus,exec:enableExecuteCommand,containers:containers[].{name:name,digest:imageDigest,health:healthStatus,status:lastStatus},enis:attachments[].details[?name=='networkInterfaceId'].value}";
+const serviceFields = "services[].{arn:serviceArn,name:serviceName,definition:taskDefinition,status:status,desired:desiredCount,running:runningCount,pending:pendingCount,exec:enableExecuteCommand,network:networkConfiguration,serviceConnect:serviceConnectConfiguration.enabled,deployments:deployments[].{status:status,definition:taskDefinition,desired:desiredCount,running:runningCount,pending:pendingCount,rollout:rolloutState,failed:failedTasks}}";
+const tasksFields = "tasks[].{arn:taskArn,group:group,definition:taskDefinitionArn,platform:platformVersion,status:lastStatus,health:healthStatus,exec:enableExecuteCommand,containers:containers[].{name:name,digest:imageDigest,health:healthStatus,status:lastStatus},enis:attachments[].details[?name=='networkInterfaceId'].value}";
+
+
+type CoverageStatus = "observed" | "unavailable" | "mismatch";
+type Counts = { desired?: number; running?: number; pending?: number };
+type Deployment = Counts & { status?: string; definition?: string; rollout?: string; failed?: number };
+type Service = Counts & {
+  arn?: string; name?: string; definition?: string; status?: string; exec?: boolean; deployments?: Deployment[];
+};
+type Container = { name?: string; digest?: string; health?: string; status?: string };
+type RunningTask = {
+  arn?: string; group?: string; definition?: string; platform?: string; status?: string; health?: string;
+  exec?: boolean; containers?: Container[];
+};
+
+function workloadCoverage(config: PilotConfig, role: PilotRole, stack: string, service: Service | undefined,
+  taskIds: string[] | undefined, tasks: RunningTask[], clusterReady: boolean) {
+  const name = stack + "-" + role;
+  const expectedDesired = config.workloads[role].desired;
+  const currentTaskDefinition = service?.definition || null;
+  const expectedImageDigest = config.workloads[role].image.split("@")[1]!;
+  const observedImageDigests = [...new Set(tasks.flatMap(task => task.containers ?? [])
+    .flatMap(container => container.digest ? [container.digest] : []))].sort();
+  const reasons: string[] = [];
+  const mismatches: string[] = [];
+  const matchesCounts = (item: Counts) =>
+    item.desired === expectedDesired && item.running === expectedDesired && item.pending === 0;
+  if (!clusterReady) reasons.push("cluster-unavailable");
+  if (expectedDesired <= 0) reasons.push("desired-count-zero");
+  if (!service?.arn || service.status !== "ACTIVE") reasons.push("active-service-unavailable");
+  else if (service.arn !== `arn:aws:ecs:${config.region}:${config.account}:service/${stack}/${name}`) {
+    mismatches.push("unexpected-service-arn");
+  }
+  if (!service || !matchesCounts(service)) reasons.push("service-counts");
+  if (service?.exec === true) mismatches.push("service-exec-enabled");
+  else if (service?.exec !== false) reasons.push("service-exec-unavailable");
+
+  const deployment = service?.deployments?.[0];
+  if (!currentTaskDefinition || service?.deployments?.length !== 1 || deployment?.status !== "PRIMARY" ||
+      deployment.definition !== currentTaskDefinition || deployment.rollout !== "COMPLETED" ||
+      deployment.failed !== 0 || !matchesCounts(deployment)) reasons.push("primary-rollout-incomplete");
+  const definitionPrefix = `arn:aws:ecs:${config.region}:${config.account}:task-definition/${name}:`;
+  if (currentTaskDefinition && (!currentTaskDefinition.startsWith(definitionPrefix) ||
+      !/^[1-9]\d*$/u.test(currentTaskDefinition.slice(definitionPrefix.length)))) mismatches.push("unexpected-task-family");
+
+  const listed = new Set(taskIds ?? []);
+  const described = new Set(tasks.map(task => task.arn));
+  const allTasksObserved = taskIds?.length === expectedDesired && listed.size === expectedDesired &&
+    tasks.length === expectedDesired && described.size === expectedDesired &&
+    tasks.every(task => task.arn && listed.has(task.arn));
+  if (!allTasksObserved) reasons.push("task-observations-incomplete");
+
+  let allImagesObserved = Boolean(allTasksObserved && expectedDesired > 0);
+  let healthyRunning = 0;
+  for (const task of tasks) {
+    if (!task.group) reasons.push("task-group-unavailable");
+    else if (task.group !== "service:" + name) mismatches.push("unexpected-task-group");
+    if (!task.definition) reasons.push("task-definition-unavailable");
+    else if (currentTaskDefinition && task.definition !== currentTaskDefinition) mismatches.push("stale-task-definition");
+    if (task.status !== "RUNNING" || task.health !== "HEALTHY") reasons.push("task-not-running-and-healthy");
+    if (task.platform !== "1.4.0") reasons.push("fargate-platform-unverified");
+    if (task.exec === true) mismatches.push("task-exec-enabled");
+    else if (task.exec !== false) reasons.push("task-exec-unavailable");
+
+    const containers = task.containers ?? [];
+    const workload = containers.find(container => container.name === role);
+    if (containers.some(container => container.name !== role) || containers.length > 1) {
+      mismatches.push("unexpected-container");
+      allImagesObserved = false;
+    }
+    if (!workload || !workload.digest) {
+      allImagesObserved = false;
+      reasons.push("expected-container-image-unavailable");
+    }
+    if (workload && (workload.health !== "HEALTHY" || workload.status !== "RUNNING")) {
+      reasons.push("container-not-running-and-healthy");
+    }
+    if (task.status === "RUNNING" && task.health === "HEALTHY" && containers.length === 1 &&
+        workload?.health === "HEALTHY" && workload.status === "RUNNING") healthyRunning++;
+  }
+  const imageMismatch = observedImageDigests.some(digest => digest !== expectedImageDigest);
+  if (imageMismatch) mismatches.push("unexpected-image-digest");
+  const status: CoverageStatus = mismatches.length ? "mismatch" : reasons.length ? "unavailable" : "observed";
+  return {
+    role, expectedDesired, observedRunning: service?.running ?? null,
+    healthyRunning: taskIds ? healthyRunning : null,
+    currentTaskDefinition, expectedImageDigest, observedImageDigests, status,
+    reasons: [...new Set([...mismatches, ...reasons])],
+    imageStatus: imageMismatch ? "mismatch" : allImagesObserved ? "matches" : "unavailable"
+  } as const;
+}
 
 export function collectPilotEvidence(config: PilotConfig, candidate: string, observedAt: string, read: Read) {
   const identity = proposalIdentity(config, candidate);
@@ -44,29 +134,37 @@ export function collectPilotEvidence(config: PilotConfig, candidate: string, obs
 
   const cluster = observe("cluster", "ecs", "describe-clusters", "--clusters", stackName,
     "--query", "clusters[].{arn:clusterArn,status:status,running:runningTasksCount,services:activeServicesCount}");
-  const serviceNames = roles.map(role => stackName + "-" + role);
-  const services = observe("services", "ecs", "describe-services", "--cluster", stackName,
-    "--services", ...serviceNames, "--query", serviceFields) as { definition: string }[] | undefined;
-  const taskArns = observe("runningTaskIds", "ecs", "list-tasks", "--cluster", stackName, "--desired-status", "RUNNING",
-    "--query", "taskArns") as string[] | undefined;
 
-  const running: { definition: string; containers?: { digest?: string }[] }[] = [];
-  if (Array.isArray(taskArns)) {
-    for (let i = 0; i < taskArns.length; i += 100) {
-      const tasks = observe("runningTasks/" + i, "ecs", "describe-tasks", "--cluster", stackName,
-        "--tasks", ...taskArns.slice(i, i + 100), "--query", tasksFields) as typeof running | undefined;
+  const services = observe("services", "ecs", "describe-services", "--cluster", stackName,
+    "--services", ...roles.map(role => stackName + "-" + role), "--query", serviceFields) as Service[] | undefined;
+  const definitions = new Set<string>();
+  const workloadResults = roles.map(role => {
+    const name = stackName + "-" + role;
+    const matching = Array.isArray(services) ? services.filter(service => service.name === name) : [];
+    const service = matching.length === 1 ? matching[0] : undefined;
+    const listed = observe("runningTaskIds/" + role, "ecs", "list-tasks", "--cluster", stackName,
+      "--service-name", name, "--desired-status", "RUNNING", "--query", "taskArns");
+    const taskIds = Array.isArray(listed) && listed.every(id => typeof id === "string" && id.length) ?
+      listed as string[] : undefined;
+    const running: RunningTask[] = [];
+    for (let i = 0; taskIds && i < taskIds.length; i += 100) {
+      const tasks = observe(`runningTasks/${role}/${i}`, "ecs", "describe-tasks", "--cluster", stackName,
+        "--tasks", ...taskIds.slice(i, i + 100), "--query", tasksFields);
       if (Array.isArray(tasks)) running.push(...tasks);
     }
-  }
-  const definitions = new Set([...(services ?? []), ...running].map(item => item.definition));
-  const imageDigests = Object.fromEntries(roles.map(role => {
-    const expected = config.workloads[role].image.split("@").at(-1);
-    const observed = running.filter(task => task.definition.startsWith(
-      `arn:aws:ecs:${config.region}:${config.account}:task-definition/${stackName}-${role}:`))
-      .flatMap(task => task.containers ?? []).map(container => container.digest);
-    return [role, { expected, observed, status: !observed.length ? "unavailable" :
-      observed.every(digest => digest === expected) ? "matches" : "mismatch" }];
-  }));
+    for (const item of [...running, service]) {
+      if (item?.definition) definitions.add(item.definition);
+    }
+    return workloadCoverage(config, role, stackName, service, taskIds, running,
+      Array.isArray(cluster) && cluster.length === 1 && cluster[0]?.status === "ACTIVE");
+  });
+  const imageDigests = Object.fromEntries(workloadResults.map(result => [result.role, {
+    expected: result.expectedImageDigest, observed: result.observedImageDigests, status: result.imageStatus
+  }]));
+  const workloads = Object.fromEntries(workloadResults.map(({ imageStatus: _imageStatus, ...result }) =>
+    [result.role, result])) as Record<PilotRole, Omit<ReturnType<typeof workloadCoverage>, "imageStatus">>;
+  const runningTaskCoverage: CoverageStatus = workloadResults.some(result => result.status === "mismatch") ? "mismatch" :
+    workloadResults.every(result => result.status === "observed") ? "observed" : "unavailable";
   const roleArns = new Set<string>();
   for (const definition of definitions) {
     const task = observe("definition/" + definition, "ecs", "describe-task-definition", "--task-definition", definition,
@@ -155,9 +253,7 @@ export function collectPilotEvidence(config: PilotConfig, candidate: string, obs
 
   return { kind: "agentcontext-pilot-isolation-evidence-v1", identity, account: config.account, region: config.region,
     deployment: config.deployment, observedAt, sections, manual, imageDigests,
-    runningTaskCoverage: Array.isArray(cluster) && cluster.length === 1 && services?.length === roles.length &&
-      roles.every(role => definitions.size > 0 && running.some(task => task.definition.startsWith(
-        `arn:aws:ecs:${config.region}:${config.account}:task-definition/${stackName}-${role}:`))) ? "observed" : "unavailable",
+    workloads, runningTaskCoverage,
     acceptance: "requires-independent-review" };
 }
 

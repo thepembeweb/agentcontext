@@ -6,7 +6,7 @@ import { rejectQaMode } from "./qa-environment";
 async function main() {
   rejectQaMode(process.env);
   const { AGENTCONTEXT_ORGANISATION_ID: organisationId, AGENTCONTEXT_API_ORIGIN: origin,
-    AGENTCONTEXT_ALB_PROXY_CIDR: proxyCidr } = process.env;
+    AGENTCONTEXT_ALB_PROXY_CIDR: proxyCidr, MONGODB_EXPECTED_USERNAME: expectedUsername } = process.env;
   const [network, prefix, extra] = proxyCidr?.split("/") ?? [];
   if (process.env.AGENTCONTEXT_PILOT !== "true" || !organisationId || !origin ||
       !proxyCidr || !network || !isIPv4(network) || !prefix || !/^(?:1[6-9]|2[0-4])$/u.test(prefix) || extra) {
@@ -17,7 +17,9 @@ async function main() {
   process.once("SIGTERM", halt);
   process.once("SIGINT", halt);
   try {
-    const host = await openDurableIam(pilotMongoSettings(process.env), { organisationId, origin, pilotIngress: { proxyCidr } });
+    const host = await openDurableIam(pilotMongoSettings(process.env), {
+      organisationId, origin, pilotIngress: { proxyCidr, expectedUsername }
+    });
     try {
       if (stop.signal.aborted) return;
       await host.app.listen({ host: "0.0.0.0", port: 8080 });

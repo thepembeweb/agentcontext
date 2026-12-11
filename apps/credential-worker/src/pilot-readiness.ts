@@ -19,17 +19,19 @@ async function main() {
   try {
     const runtime = await MongoInfrastructure.open(pilotMongoSettings(env));
     try {
+      const provider = env.SECRET_MANAGEMENT_PROVIDER;
+      if (provider !== "aws-secrets-manager" && provider !== "mongodb") throw new Error("Explicit pilot provider required");
+      await verifyPilotMongoIsolation(runtime.db, { workload: "credential", provider,
+        expectedUsername: env.MONGODB_EXPECTED_USERNAME });
       await verifyFoundation(runtime.db);
-      if (env.SECRET_MANAGEMENT_PROVIDER === "aws-secrets-manager") {
-        await verifyPilotMongoIsolation(runtime.db, "credential", "aws-secrets-manager");
+      if (provider === "aws-secrets-manager") {
         await (await composeStorage(runtime, env, clock)).status();
-      } else if (env.SECRET_MANAGEMENT_PROVIDER === "mongodb") {
-        await verifyPilotMongoIsolation(runtime.db, "credential", "mongodb");
+      } else {
         if (!env.AWS_REGION) throw new Error("Missing pilot region");
         const reader = pilotBootstrapKeyReader(env.AWS_REGION);
         try { await verifyPilotVault(runtime.db, env, reader.read, stop.signal); }
         finally { reader.close(); }
-      } else throw new Error("Explicit pilot provider required");
+      }
 
       if (stop.signal.aborted) return;
       const server = createServer((request, response) => {

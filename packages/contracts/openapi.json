@@ -158897,7 +158897,8 @@
                                 "connector:update"
                               ]
                             },
-                            "minItems": 1
+                            "minItems": 1,
+                            "maxItems": 4
                           },
                           "effect": {
                             "type": "string",
@@ -159376,7 +159377,8 @@
                         "connector:update"
                       ]
                     },
-                    "minItems": 1
+                    "minItems": 1,
+                    "maxItems": 4
                   },
                   "effect": {
                     "type": "string",
@@ -159480,7 +159482,8 @@
                               "connector:update"
                             ]
                           },
-                          "minItems": 1
+                          "minItems": 1,
+                          "maxItems": 4
                         },
                         "effect": {
                           "type": "string",

@@ -217,6 +217,8 @@ test("the task paths, effective policy attachments and endpoint principals match
       }]);
     }
     const expected = raw.mongo.identities[orgRole as keyof typeof raw.mongo.identities];
+    assert.deepEqual(task.ContainerDefinitions[0].Environment.filter((item: { Name: string }) =>
+      item.Name === "MONGODB_EXPECTED_USERNAME"), [{ Name: "MONGODB_EXPECTED_USERNAME", Value: expected.username }]);
     const executionStatements = statementsFor(executionIdentity);
     const secretAllows = executionStatements.filter(statement => statement.Action.includes("secretsmanager:"));
     assert.deepEqual(secretAllows, [{ Action: "secretsmanager:GetSecretValue", Effect: "Allow", Resource: expected.arn,

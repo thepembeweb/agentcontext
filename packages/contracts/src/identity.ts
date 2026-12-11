@@ -4,7 +4,7 @@ import { ToolInvocationIdDto, ToolAttemptIdDto } from "./execution-recovery";
 import { ConnectorRestrictionsDto } from "./connector-governance";
 import {
   safeContent, reportFormats, taskConditionTransitions, taskStatuses, taskVerdicts, toolPolicyReasons, toolPolicyEffects, ConnectorAccessModes, GrantEffects, GrantSubjects, GrantablePermissions, MembershipStatuses, OrganisationRoles, OrganisationStatuses,
-  Permissions, PublicationPolicies, ResourcePermissionMap, ResourceTypes, UserStatuses, WorkspaceRoles, WorkspaceStatuses, WorkspaceTypes
+  Permissions, PublicationPolicies, type ResourceGrant, ResourcePermissionMap, ResourceTypes, UserStatuses, WorkspaceRoles, WorkspaceStatuses, WorkspaceTypes
 } from "@agentcontext/domain";
 
 const id = z.string().min(1).max(128);
@@ -88,27 +88,36 @@ export const WorkspaceMembershipDto = z.object({
   updatedAt: timestamp
 }).strict();
 
-export const ResourceGrantDto = z.object({
-  id,
-  workspaceId: id,
-  resourceType: z.enum(ResourceTypes),
-  resourceId: id,
-  subjectType: z.enum(GrantSubjects),
-  subjectId: id,
-  actions: z.array(z.enum(GrantablePermissions)).min(1),
-  effect: z.enum(GrantEffects),
-  createdBy: id,
-  createdAt: timestamp,
-  expiresAt: timestamp.nullable()
-}).strict().superRefine((grant, ctx) => {
-  if (grant.actions.some((action) => !ResourcePermissionMap[grant.resourceType].includes(action)) ||
+const maxGrantActions = Math.max(...Object.values(ResourcePermissionMap).map(actions => actions.length));
+const boundedGrantActions = z.array(z.enum(GrantablePermissions)).min(1).max(maxGrantActions);
+// Zod 3 still walks oversized arrays after reporting a max violation. Abort before parsing elements.
+const grantActions = z.preprocess((value, ctx) => {
+  if (Array.isArray(value) && value.length > maxGrantActions) {
+    ctx.addIssue({ code: z.ZodIssueCode.too_big, type: "array", maximum: maxGrantActions, inclusive: true, fatal: true });
+    return z.NEVER;
+  }
+  return value;
+}, boundedGrantActions) as z.ZodEffects<typeof boundedGrantActions, z.output<typeof boundedGrantActions>, z.input<typeof boundedGrantActions>>;
+
+const grantFields = {
+  resourceType: z.enum(ResourceTypes), resourceId: id, subjectType: z.enum(GrantSubjects), subjectId: id,
+  actions: grantActions, effect: z.enum(GrantEffects)
+};
+type GrantInput = Omit<ResourceGrant, "id" | "workspaceId" | "createdBy" | "createdAt">;
+
+function checkGrant(grant: GrantInput, ctx: z.RefinementCtx) {
+  if (grant.actions.some(action => !ResourcePermissionMap[grant.resourceType].includes(action)) ||
       new Set(grant.actions).size !== grant.actions.length) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["actions"], message: "Invalid actions for resource type" });
   }
-  if (grant.subjectType === "workspace-role" && !WorkspaceRoles.some((role) => role === grant.subjectId)) {
+  if (grant.subjectType === "workspace-role" && !WorkspaceRoles.some(role => role === grant.subjectId)) {
     ctx.addIssue({ code: z.ZodIssueCode.custom, path: ["subjectId"], message: "Invalid workspace role" });
   }
-});
+}
+
+export const ResourceGrantDto: z.ZodType<ResourceGrant> = z.object({
+  id, workspaceId: id, ...grantFields, createdBy: id, createdAt: timestamp, expiresAt: timestamp.nullable()
+}).strict().superRefine(checkGrant);
 
 const auditId = z.string().regex(/^[A-Za-z0-9_.:-]{1,128}$/u);
 const auditCount = z.number().int().safe().nonnegative(), auditRevision = auditCount.positive();
@@ -213,10 +222,9 @@ export const UpdateUserInput = z.object({
   organisationRole: z.enum(OrganisationRoles).optional()
 }).strict().refine((value) => Object.keys(value).length > 0, "At least one field is required");
 export const ResetCredentialResponse = z.object({ data: z.object({ temporaryPassword: z.string().min(12).max(128) }).strict() }).strict();
-export const CreateGrantInput = z.object({
-  resourceType: z.enum(ResourceTypes), resourceId: id, subjectType: z.enum(GrantSubjects), subjectId: id,
-  actions: z.array(z.enum(GrantablePermissions)).min(1), effect: z.enum(GrantEffects), expiresAt: timestamp.nullable()
-}).strict();
+export const CreateGrantInput: z.ZodType<GrantInput> = z.object({
+  ...grantFields, expiresAt: timestamp.nullable()
+}).strict().superRefine(checkGrant);
 export const GrantResponse = z.object({ data: ResourceGrantDto }).strict();
 export const GrantsResponse = z.object({ data: z.array(ResourceGrantDto) }).strict();
 export const EvaluatePermissionInput = z.object({

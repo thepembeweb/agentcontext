@@ -75,7 +75,7 @@ export class PilotWorkload extends Construct {
     });
     const env: Record<string, string> = {
       AGENTCONTEXT_PILOT: "true", TSX_DISABLE_CACHE: "1", MONGODB_ENVIRONMENT: "production",
-      MONGODB_DATABASE: config.mongo.database,
+      MONGODB_DATABASE: config.mongo.database, MONGODB_EXPECTED_USERNAME: db.username,
       MONGODB_CONNECT_MS: String(config.mongo.connectMs), MONGODB_SELECT_MS: String(config.mongo.selectMs),
       MONGODB_OPERATION_MS: String(config.mongo.operationMs), AWS_REGION: config.region
     };
