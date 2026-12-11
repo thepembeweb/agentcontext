@@ -112,6 +112,10 @@ const migrations = [{ version: 1, id: "001-workspace-migration-foundation", inde
 { version: 14, id: "014-durable-task-delivery", indexes: taskDeliveryIndexes,
   checksum: fingerprint({ version: 14,codecVersion: 1,indexes: taskDeliveryIndexes }) }];
 export const indexes = migrations.flatMap(migration => migration.indexes);
+
+export function migrationInventory() {
+  return migrations.map(({ version, id, checksum }) => ({ version, id, checksum }));
+}
 const names = Object.keys(schemas) as CollectionName[];
 function compatible(expected: Index, actual: IndexDescriptionInfo) {
   return JSON.stringify(Object.entries(actual.key)) === JSON.stringify(expected.keys.map(k => [k,1])) &&

@@ -7,6 +7,7 @@ import { type PilotConfig, type PilotRole, pilotName } from "./config";
 import type { PilotNetwork } from "./network";
 import type { PilotQueues } from "./messaging";
 import type { PilotArtifacts } from "./storage";
+import { mongoBootstrapValueFrom, workloadEnvironment } from "./workload-configuration";
 
 function versionedSecretRead(ref: { arn: string; version: string }) {
   return new iam.PolicyStatement({
@@ -48,7 +49,7 @@ export class PilotWorkload extends Construct {
     const db = config.mongo.identities[role];
     const dbPermission = versionedSecretRead(db);
     const dbSecret: ecs.Secret = {
-      arn: `${db.arn}::${db.version}`, hasField: false,
+      arn: mongoBootstrapValueFrom(db), hasField: false,
       grantRead(grantee) {
         return iam.Grant.addToPrincipal({
           grantee, actions: ["secretsmanager:GetSecretValue"], resourceArns: [db.arn],
@@ -73,24 +74,11 @@ export class PilotWorkload extends Construct {
       taskRole: this.role, executionRole: execution,
       runtimePlatform: { operatingSystemFamily: ecs.OperatingSystemFamily.LINUX, cpuArchitecture: ecs.CpuArchitecture.X86_64 }
     });
-    const env: Record<string, string> = {
-      AGENTCONTEXT_PILOT: "true", TSX_DISABLE_CACHE: "1", MONGODB_ENVIRONMENT: "production",
-      MONGODB_DATABASE: config.mongo.database, MONGODB_EXPECTED_USERNAME: db.username,
-      MONGODB_CONNECT_MS: String(config.mongo.connectMs), MONGODB_SELECT_MS: String(config.mongo.selectMs),
-      MONGODB_OPERATION_MS: String(config.mongo.operationMs), AWS_REGION: config.region
-    };
-    if (role === "api") {
-      Object.assign(env, {
-        AGENTCONTEXT_ORGANISATION_ID: config.mongo.organisationId, AGENTCONTEXT_API_ORIGIN: "https://" + config.network.apiHost,
-        AGENTCONTEXT_ALB_PROXY_CIDR: config.network.vpcCidr
-      });
-    }
+    const env = workloadEnvironment(config, role, {
+      queueUrl: queues.source.ref, deadLetterQueueUrl: queues.dead.ref, artifactBucket: artifacts.bucket.bucketName
+    });
     const args = [];
     if (role === "publisher" || role === "execution") {
-      Object.assign(env, {
-        EXECUTION_QUEUE_URL: queues.source.ref, EXECUTION_DLQ_URL: queues.dead.ref,
-        WORKER_CONCURRENCY: "1", WORKER_SHUTDOWN_MS: "45000"
-      });
       this.role.addManagedPolicy(role === "publisher" ? queues.publisher : queues.consumer);
       network.permitInterface("Sqs", this.role, new iam.PolicyStatement({
         actions: ["sqs:GetQueueAttributes"], resources: [queues.source.attrArn, queues.dead.attrArn]
@@ -103,15 +91,13 @@ export class PilotWorkload extends Construct {
       if (role === "execution") {
         this.role.addManagedPolicy(artifacts.publish);
         artifacts.permitExecution(network, this.role);
-        Object.assign(env, { M611B_BUCKET: artifacts.bucket.bucketName, M611B_DEPLOYMENT: config.deployment,
-          M611B_ACCOUNT_ID: config.account, WORKER_COMPOSITION: "apps/api/src/pilot-execution.ts" });
       }
       args.push(role === "publisher" ? "publisher" : "worker");
     }
     this.role.addToPolicy(new iam.PolicyStatement({
       effect: iam.Effect.DENY, actions: ["sts:AssumeRole*", "iam:PassRole"], resources: ["*"]
     }));
-    if (role === "credential") this.configureProvider(config, network, env);
+    if (role === "credential") this.configureProvider(config, network);
     else this.role.addToPolicy(new iam.PolicyStatement({
       effect: iam.Effect.DENY,
       actions: ["secretsmanager:*", "kms:Decrypt", "kms:ReEncrypt*", "kms:GenerateDataKey*", "kms:CreateGrant"],
@@ -144,15 +130,10 @@ export class PilotWorkload extends Construct {
     this.service.node.addDependency(...network.connectivity);
   }
 
-  private configureProvider(config: PilotConfig, network: PilotNetwork, env: Record<string, string>) {
-    const { provider, region, account, deployment } = config;
+  private configureProvider(config: PilotConfig, network: PilotNetwork) {
+    const { provider, region } = config;
     const stack = Stack.of(this);
-    Object.assign(env, { SECRET_MANAGEMENT_PROVIDER: provider.kind, CREDENTIAL_PROVIDER_MODE: "live", SECRET_DEPLOYMENT_ID: deployment });
     if (provider.kind === "mongodb") {
-      Object.assign(env, {
-        PILOT_VAULT_KEYS: JSON.stringify(provider.keys), PILOT_RECEIPT_KEY: JSON.stringify(provider.receiptKey),
-        SECRET_ACTIVE_KEY_ID: provider.activeKeyId
-      });
       for (const key of [...provider.keys, provider.receiptKey]) {
         const permission = versionedSecretRead(key);
         this.role.addToPolicy(permission);
@@ -160,10 +141,6 @@ export class PilotWorkload extends Construct {
       }
       return;
     }
-    Object.assign(env, {
-      CREDENTIAL_REGION: region, CREDENTIAL_AWS_ACCOUNT: account, CREDENTIAL_NAMESPACE: provider.namespace,
-      ...(provider.kmsKeyArn && { CREDENTIAL_KMS_KEY: provider.kmsKeyArn })
-    });
     const namespace = stack.formatArn({
       service: "secretsmanager", resource: "secret",
       resourceName: `agentcontext/${provider.namespace}/${provider.tenantHex}/*`,
