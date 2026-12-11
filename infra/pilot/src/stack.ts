@@ -3,6 +3,7 @@ import {
   aws_budgets as budgets, aws_ecs as ecs, aws_elasticloadbalancingv2 as elb, aws_route53 as dns
 } from "aws-cdk-lib";
 import type { Construct } from "constructs";
+import { proposalIdentity } from "./approval";
 import { type PilotConfig, pilotName, roles, shortName } from "./config";
 import { PilotNetwork } from "./network";
 import { PilotQueues } from "./messaging";
@@ -88,4 +89,15 @@ export class PilotStack extends Stack {
     };
     for (const [id, value] of Object.entries(outputs)) new CfnOutput(this, id, { value });
   }
+}
+
+export function createPilotStack(scope: Construct, config: PilotConfig, candidate?: string): PilotStack {
+  const stack = new PilotStack(scope, "Pilot", {
+    config, stackName: pilotName(config), env: { account: config.account, region: config.region }, terminationProtection: true
+  });
+  if (config.approval.mode === "approved") {
+    if (!candidate) throw new Error("Expected a candidate for the locked pilot proposal");
+    stack.templateOptions.metadata = { ...stack.templateOptions.metadata, PilotProposal: proposalIdentity(config, candidate) };
+  }
+  return stack;
 }

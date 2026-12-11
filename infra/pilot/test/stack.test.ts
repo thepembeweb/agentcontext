@@ -1,20 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { readFileSync } from "node:fs";
-import { App } from "aws-cdk-lib";
-import { Match, Template } from "aws-cdk-lib/assertions";
-import { parsePilotConfig, pilotName } from "../src/config";
-import { PilotStack } from "../src/stack";
-
-const raw = JSON.parse(readFileSync(new URL("../review.json", import.meta.url), "utf8"));
-function synth(input = raw) {
-  const config = parsePilotConfig(input, new Date("2026-12-10T00:00:00Z"));
-  const app = new App({ analyticsReporting: false });
-  const stack = new PilotStack(app, "Pilot", {
-    config, stackName: pilotName(config), env: { account: config.account, region: config.region }, terminationProtection: true
-  });
-  return Template.fromStack(stack);
-}
+import { Match } from "aws-cdk-lib/assertions";
+import { reviewConfig as raw, synthesizeFixture as synth } from "./synthesis";
 
 test("offline review synthesizes task limits and private ingress without a default route", () => {
   const template = synth();

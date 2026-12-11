@@ -6,6 +6,7 @@ import { pilotMongoUsername } from "../../../packages/adapters-mongodb/src/pilot
 import { pilotMongoRole } from "../../../packages/adapters-mongodb/src/pilot-roles";
 import { approvalRecord, currentCandidate, jsonSha256, parseLockedProposal, proposalIdentity } from "../src/approval";
 import { parsePilotConfig, roles } from "../src/config";
+import { mongoBootstrapValueFrom, workloadEnvironment } from "../src/workload-configuration";
 
 const operatorInputs = z.object({
   migrationUsername: z.string().regex(pilotMongoUsername),
@@ -14,6 +15,8 @@ const operatorInputs = z.object({
 
 const logicalId = z.string().regex(/^[A-Za-z][A-Za-z0-9]*$/u);
 const resource = z.object({ Type: z.string().regex(/^[A-Za-z0-9]+::[A-Za-z0-9]+::[A-Za-z0-9]+$/u) });
+const reference = z.object({ Ref: logicalId }).strict();
+const tags = z.array(z.object({ Key: z.string(), Value: z.string() }));
 const roleReference = z.object({ "Fn::GetAtt": z.tuple([logicalId, z.literal("Arn")]) }).strict();
 const task = resource.extend({
   Type: z.literal("AWS::ECS::TaskDefinition"),
@@ -21,7 +24,12 @@ const task = resource.extend({
     Family: z.string(),
     Cpu: z.string(),
     Memory: z.string(),
-    ContainerDefinitions: z.tuple([z.object({ Name: z.string(), Image: z.unknown() })]),
+    Tags: tags,
+    ContainerDefinitions: z.tuple([z.object({
+      Name: z.string(), Image: z.unknown(),
+      Environment: z.array(z.object({ Name: z.string(), Value: z.union([z.string(), reference]) }).strict()),
+      Secrets: z.tuple([z.object({ Name: z.literal("MONGODB_URI"), ValueFrom: z.string() }).strict()])
+    })]),
     TaskRoleArn: roleReference,
     ExecutionRoleArn: roleReference
   })
@@ -29,7 +37,9 @@ const task = resource.extend({
 
 const service = resource.extend({
   Type: z.literal("AWS::ECS::Service"),
-  Properties: z.object({ ServiceName: z.string(), DesiredCount: z.number().int() })
+  Properties: z.object({
+    ServiceName: z.string(), DesiredCount: z.number().int(), TaskDefinition: reference, Tags: tags
+  })
 });
 
 const gates = {
@@ -71,7 +81,7 @@ export function buildReadinessManifest(rawConfig: unknown, rawTemplate: unknown,
   if (selectedProvider.data?.Value !== config.provider.kind) throw new Error("Template secret provider differs from the configuration");
   const inventory = Object.entries(template.Resources);
   const tasks = inventory.filter(([id]) => resources.data[id]?.Type === "AWS::ECS::TaskDefinition")
-    .map(([, value]) => task.safeParse(value));
+    .map(([id, value]) => ({ id, definition: task.safeParse(value) }));
   const services = inventory.filter(([id]) => resources.data[id]?.Type === "AWS::ECS::Service")
     .map(([, value]) => service.safeParse(value));
   if (tasks.length !== roles.length || services.length !== roles.length) {
@@ -81,18 +91,48 @@ export function buildReadinessManifest(rawConfig: unknown, rawTemplate: unknown,
   const roleIds = new Set<string>();
   const workloads = roles.map(role => {
     const family = identity.stackName + "-" + role;
-    const definition = tasks.find(result => result.success && result.data.Properties.Family === family);
-    if (!definition?.success) throw new Error("Missing expected task family");
-    const { TaskRoleArn, ExecutionRoleArn, Cpu, Memory, ContainerDefinitions: [container] } = definition.data.Properties;
+    const matching = tasks.filter(({ definition }) => definition.success && definition.data.Properties.Family === family);
+    const [taskEntry] = matching;
+    if (matching.length !== 1 || !taskEntry?.definition.success) throw new Error("Expected a unique task family for " + role);
+    const definition = taskEntry.definition.data.Properties;
+    const { TaskRoleArn, ExecutionRoleArn, Cpu, Memory, ContainerDefinitions: [container] } = definition;
     const { image, desired, cpu, memoryMiB } = config.workloads[role];
     const prefix = `${config.account}.dkr.ecr.${config.region}.`;
     const imagePath = image.slice(image.indexOf("/"));
     const expectedImage = { "Fn::Join": ["", [prefix, { Ref: "AWS::URLSuffix" }, imagePath]] };
-    const deployedService = services.find(result => result.success && result.data.Properties.ServiceName === family);
-    if (!deployedService?.success || deployedService.data.Properties.DesiredCount !== desired ||
-        Cpu !== String(cpu) || Memory !== String(memoryMiB) || container.Name !== role ||
-        jsonSha256(container.Image) !== jsonSha256(expectedImage)) {
+    const matchingServices = services.filter(result => result.success && result.data.Properties.ServiceName === family);
+    const [deployedService] = matchingServices;
+    if (matchingServices.length !== 1 || !deployedService?.success ||
+        deployedService.data.Properties.TaskDefinition.Ref !== taskEntry.id) {
+      throw new Error("Expected the matching service to reference the task definition for " + role);
+    }
+    if (deployedService.data.Properties.DesiredCount !== desired || Cpu !== String(cpu) || Memory !== String(memoryMiB) ||
+        container.Name !== role || container.Image === undefined || jsonSha256(container.Image) !== jsonSha256(expectedImage)) {
       throw new Error("Template workload image or capacity differs from the configuration");
+    }
+    for (const workloadTags of [definition.Tags, deployedService.data.Properties.Tags]) {
+      const environment = workloadTags.filter(tag => tag.Key === "Environment");
+      if (environment.length !== 1 || environment[0]?.Value !== config.environment) {
+        throw new Error("Template pilot environment tag differs from the configuration for " + role);
+      }
+    }
+    const expectedEnvironment = workloadEnvironment(config, role, {
+      queueUrl: { type: "AWS::SQS::Queue" }, deadLetterQueueUrl: { type: "AWS::SQS::Queue" },
+      artifactBucket: { type: "AWS::S3::Bucket" }
+    });
+    const actualEnvironment = new Map(container.Environment.map(({ Name, Value }) => [Name, Value]));
+    if (actualEnvironment.size !== container.Environment.length ||
+        actualEnvironment.size !== Object.keys(expectedEnvironment).length) {
+      throw new Error("Unexpected, missing or duplicate workload environment metadata for " + role);
+    }
+    for (const [name, expected] of Object.entries(expectedEnvironment)) {
+      const actual = actualEnvironment.get(name);
+      const matches = typeof expected === "string" ? actual === expected :
+        typeof actual === "object" && resources.data[actual.Ref]?.Type === expected.type;
+      if (!matches) throw new Error("Template workload environment metadata differs for " + role + " (" + name + ")");
+    }
+    if (container.Secrets[0].ValueFrom !== mongoBootstrapValueFrom(config.mongo.identities[role])) {
+      throw new Error("Template MongoDB bootstrap reference differs from the configuration for " + role);
     }
     const [taskRoleLogicalId] = TaskRoleArn["Fn::GetAtt"];
     const [executionRoleLogicalId] = ExecutionRoleArn["Fn::GetAtt"];

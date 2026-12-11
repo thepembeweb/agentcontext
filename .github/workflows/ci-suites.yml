@@ -32,6 +32,10 @@ jobs:
         env:
           CI_PLAN: ${{ inputs.plan }}
         run: node scripts/ci/package-checks.mjs
+      - name: Validate pilot CDK and reviewed CloudFormation
+        run: |
+          pnpm --dir infra/pilot install --ignore-workspace --frozen-lockfile
+          pnpm --dir infra/pilot verify
 
   persistence:
     if: contains(fromJSON(inputs.plan).groups, 'persistence')

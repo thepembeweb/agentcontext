@@ -102,3 +102,22 @@ test("restoring standard mode restores the complete automatic main run", t => {
     assert.equal(runSelector(t, { ...event, mode }).output, "defer=false\nsuite=full\n");
   }
 });
+
+test("both hosted offline workflows require the complete pilot validation command", () => {
+  const path = new URL("../../infra/pilot/package.json", import.meta.url);
+  const { scripts } = JSON.parse(readFileSync(path, "utf8"));
+  assert.deepEqual(scripts.verify.split(" && "), [
+    "pnpm build", "pnpm test", "pnpm test:readiness", "pnpm review", "node scripts/verify-review.mjs"
+  ]);
+  assert.equal(scripts.test, "tsx --test test/*.test.ts");
+  assert.equal(scripts["test:readiness"], "tsc -p tsconfig.operations.json && tsx --test operations/readiness.test.ts");
+  assert.match(scripts.review, /^cdk synth --strict --no-lookups /);
+
+  const comparison = readFileSync(new URL("../../.github/workflows/ci-suites.yml", import.meta.url), "utf8");
+  for (const source of [workflow, comparison]) {
+    const offline = source.match(/^ {2}offline:\r?\n(?:(?: {4}.*|)\r?\n)+/m)?.[0];
+    assert.ok(offline);
+    assert.match(offline, / {6}- name: Validate pilot CDK and reviewed CloudFormation\r?\n {8}run: \|\r?\n {10}pnpm --dir infra\/pilot install --ignore-workspace --frozen-lockfile\r?\n {10}pnpm --dir infra\/pilot verify\r?\n/);
+    assert.match(offline, /pnpm install --frozen-lockfile|uses: \.\/\.github\/actions\/setup-ci/);
+  }
+});
