@@ -1,4 +1,5 @@
 import type { z } from "zod";
+import { atlassianManagedSetup } from "@agentcontext/contracts";
 import {
   atlassianAuthorizationStart, atlassianProductForProfile, atlassianSelectSite, atlassianSetupCommand, atlassianSetupCreate,
   atlassianOperationalBinding, atlassianSetupStatus, jiraTaskCreationOAuthProfile, type atlassianSetupVersion
@@ -241,7 +242,7 @@ export class MongoAtlassianSetup {
       const attempt = await new IamState(tx, organisationId).one("atlassian_oauth_attempts", { stateDigest });
       if (!attempt || attempt.status !== "awaiting" || attempt.configurationPin !== this.configuration.pin ||
         this.clock.now().getTime() >= attempt.expiresAt) fail("not_found");
-      return attempt.binding.connectorId;
+      return { setupId: attempt.binding.connectorId, workspaceId: attempt.binding.workspaceId };
     });
   }
 
@@ -631,6 +632,40 @@ export class MongoAtlassianSetup {
       this.configuration.assertCurrent();
       return data;
     }, undefined, undefined, receiptAs);
+  }
+
+  list(who: Attribution, after: string | undefined, limit: number) {
+    const actor = actorOf(who);
+    return this.runtime.transaction("atlassian-setup-list", async tx => {
+      this.configuration.assertCurrent();
+      const state = new IamState(tx, actor.organisationId);
+      const workspace = await state.one("workspace_modes", { workspaceId: actor.workspaceId, status: "active" });
+      const membership = await state.one("iam_memberships", { workspaceId: actor.workspaceId, userId: actor.principalId, status: "active" });
+      if (!workspace || !membership) fail("not_found");
+      const rows = await tx.collection("atlassian_connector_setups").page({
+        organisationId: actor.organisationId, "data.ownerId": actor.principalId,
+        "data.ownership.workspaceId": actor.workspaceId, "data.ownership.type": "workspace",
+        ...(after !== undefined && { id: { $gt: after } })
+      }, { id: 1 }, limit + 1);
+      const setups = [];
+      for (const raw of rows.slice(0, limit)) {
+        const row = decode("atlassian_connector_setups", raw);
+        try {
+          await this.fence(tx, actor, row);
+          setups.push(parse(atlassianManagedSetup, { ...row.data, management: "available" }));
+        } catch (error) {
+          if (!(error instanceof PersistenceError) || error.code !== "not_found") throw error;
+          try {
+            await this.fence(tx, actor, row, "cleanup");
+            setups.push(parse(atlassianManagedSetup, { ...row.data, management: "restricted" }));
+          } catch (cleanupError) {
+            if (!(cleanupError instanceof PersistenceError) || cleanupError.code !== "not_found") throw cleanupError;
+          }
+        }
+      }
+      this.configuration.assertCurrent();
+      return { setups, next: rows.length > limit ? decode("atlassian_connector_setups", rows[limit - 1]).id : null };
+    });
   }
 
   status(who: Attribution, id: string) {
