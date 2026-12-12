@@ -321,3 +321,257 @@ for (const [idx,[slug,directory]] of packages.entries()) {
 }
 console.log(JSON.stringify(outputs,null,2));
 ~~~
+
+## R02 supplemental static replay
+
+R02 verified the retained ZIP and all 36 manifest entries locally. Independent packet access was skipped at the owner's direction. See the [R02 report](eng-003a-r02-independent-replay-and-controlled-reproduction.md) for the replay result and the [R02 index](eng-003a-evidence-index.md#r02-replay-and-controlled-reproduction) for digests. An authorized reviewer can also reconstruct the public inputs using the instructions above.
+
+To replay the supplemental inspection, save the module verifier below as `module-inventory.cjs` and invoke it after the named correspondence replay. It reads only the verified archive bytes, bare Git objects and an explicitly supplied trusted TypeScript parser. Check the exact script digest against the index.
+
+~~~powershell
+node module-inventory.cjs <packet-directory> <public-source.git> <trusted-typescript.js>
+~~~
+
+The output gives complete top-level statement and export records, module initialization call sites, literal import identities, resolved generated bindings, shims and declaration shapes. In both packages the published entry targets resolve. OpenAPI's extra CommonJS line externalizes core and its three qualified uses are recorded. This is static inspection. The authorized reproduction stopped at Nx native initialization, leaving emitted declaration and complete member equivalence open.
+
+The published member verifier reads the replayed `archive-replay.json` and the verified archive bytes from `<evidence-root>/packet-validation/packet/artifacts`. Use it to rehash every member and inspect tar metadata, without extracting or executing package code.
+
+~~~powershell
+node published-members.cjs <evidence-root>
+~~~
+
+### `module-inventory.cjs`
+
+~~~javascript
+// R02 static review. Treat the archives and Git blobs as data.
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { execFileSync } = require('node:child_process');
+const [packet, source, trustedTS] = process.argv.slice(2);
+const { inspectArchive, digest, packages } = require(path.resolve(packet, 'replay.cjs'));
+const ts = require(path.resolve(trustedTS));
+assert.equal(ts.version, '5.9.3');
+const revision = '9a761adc82077f6af26eeedf6f2f1b5f2afc50b6';
+const printer = ts.createPrinter({ removeComments: true, newLine: ts.NewLineKind.LineFeed });
+const parse = (file, bytes, kind) => {
+  const ast = ts.createSourceFile(file, bytes.toString('utf8'), ts.ScriptTarget.Latest, true, kind);
+  assert.equal(ast.parseDiagnostics.length, 0, file);
+  return ast;
+};
+const blob = file => execFileSync('git', ['--git-dir', source, 'show', revision + ':' + file]);
+
+function exactRequire(e, literal) {
+  return ts.isCallExpression(e) && ts.isIdentifier(e.expression) && e.expression.text === 'require' &&
+    e.arguments.length === 1 && ts.isStringLiteral(e.arguments[0]) && e.arguments[0].text === literal;
+}
+
+function inspectRuntime(member, bytes) {
+  const ast = parse(member, bytes, ts.ScriptKind.JS);
+  const names = new Set();
+  const imports = [];
+  const exports = [];
+  const initializerCalls = [];
+  const qualifiedCoreMembers = new Set();
+  let reservedCoreDeclarations = 0;
+  const orders = [];
+  for (const stmt of ast.statements) {
+    const raw = stmt.getText(ast);
+    const entry = { line: ast.getLineAndCharacterOfPosition(stmt.getStart(ast)).line + 1,
+      kind: ts.SyntaxKind[stmt.kind], sha256: digest(Buffer.from(raw)), text: raw, category: 'unclassified' };
+    if (ts.isVariableStatement(stmt)) {
+      entry.category = 'variable binding';
+      for (const declaration of stmt.declarationList.declarations) {
+        if (!ts.isIdentifier(declaration.name)) entry.category = 'unclassified variable binding';
+        else names.add(declaration.name.text);
+        if (declaration.initializer) {
+          const visit = node => {
+            if (ts.isFunctionLike(node)) return;
+            if (ts.isCallExpression(node) || ts.isNewExpression(node) || ts.isTaggedTemplateExpression(node)) {
+              initializerCalls.push({ binding: declaration.name.getText(ast), kind: ts.SyntaxKind[node.kind], text: node.getText(ast) });
+            }
+            ts.forEachChild(node, visit);
+          };
+          visit(declaration.initializer);
+          if (exactRequire(declaration.initializer, '@sapporta/rest-core')) {
+            imports.push({ from: '@sapporta/rest-core', names: [declaration.name.getText(ast)] });
+          }
+        }
+      }
+    } else if ((ts.isFunctionDeclaration(stmt) || ts.isClassDeclaration(stmt)) && stmt.name) {
+      entry.category = 'named function or class';
+      names.add(stmt.name.text);
+    } else if (ts.isImportDeclaration(stmt) && ts.isStringLiteral(stmt.moduleSpecifier) &&
+               !stmt.importClause?.name && stmt.importClause?.namedBindings &&
+               ts.isNamedImports(stmt.importClause.namedBindings)) {
+      entry.category = 'ESM named import';
+      imports.push({ from: stmt.moduleSpecifier.text,
+        names: stmt.importClause.namedBindings.elements.map(e => (e.propertyName ?? e.name).text) });
+    } else if (ts.isExportDeclaration(stmt) && !stmt.isTypeOnly) {
+      const clause = stmt.exportClause;
+      const from = stmt.moduleSpecifier?.text ?? null;
+      if (!clause && from) {
+        entry.category = 'shim star re-export';
+        exports.push({ name: '*', binding: '*', from });
+      } else if (clause && ts.isNamedExports(clause)) {
+        entry.category = from ? 'shim named re-export' : 'ESM local export';
+        for (const e of clause.elements) exports.push({ name: e.name.text, binding: (e.propertyName ?? e.name).text, from });
+      }
+    } else if (ts.isExpressionStatement(stmt)) {
+      const e = stmt.expression;
+      if (ts.isStringLiteral(e) && e.text === 'use strict') entry.category = 'strict mode directive';
+      else if (raw.replace(/\s/g, '') === "Object.defineProperty(exports,'__esModule',{value:true});")
+        entry.category = 'CJS export marker';
+      else if (ts.isBinaryExpression(e) && e.operatorToken.kind === ts.SyntaxKind.EqualsToken &&
+               ts.isPropertyAccessExpression(e.left) && e.left.expression.getText(ast) === 'exports') {
+        if (ts.isIdentifier(e.right)) {
+          entry.category = 'CJS local export';
+          exports.push({ name: e.left.name.text, binding: e.right.text, from: null });
+        } else if (e.left.name.text === '_default' && ts.isPropertyAccessExpression(e.right) &&
+                   e.right.name.text === 'default' && exactRequire(e.right.expression, './index.cjs.js')) {
+          entry.category = 'CJS default bridge';
+          exports.push({ name: '_default', binding: 'default', from: './index.cjs.js' });
+        }
+      }
+    }
+    orders.push(entry);
+  }
+  const visit = node => {
+    if (ts.isPropertyAccessExpression(node) && node.expression.getText(ast) === 'restCore') qualifiedCoreMembers.add(node.name.text);
+    if (node.name && ts.isIdentifier(node.name) && node.name.text === 'restCore' &&
+        (ts.isVariableDeclaration(node) || ts.isParameter(node) ||
+         ts.isFunctionDeclaration(node) || ts.isClassDeclaration(node) || ts.isBindingElement(node))) {
+      reservedCoreDeclarations++;
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(ast);
+  const local = exports.filter(e => e.from === null);
+  const unresolved = local.filter(e => !names.has(e.binding));
+  const parserAliases = [...names].filter(n => /^(syncFunc|asyncFunc)\$\d+$/.test(n)).sort();
+  return { sha256: digest(bytes), orders, imports, exports, initializerCalls,
+    parserAliases, qualifiedCoreMembers: [...qualifiedCoreMembers].sort(), reservedCoreDeclarations,
+    unresolved, unclassified: orders.filter(e => e.category.startsWith('unclassified')) };
+}
+
+const typeDeclarations = ast => ast.statements.filter(s => ts.isTypeAliasDeclaration(s) || ts.isInterfaceDeclaration(s));
+function inspectDeclarations(dir, name, bytes) {
+  const published = parse(name, bytes, ts.ScriptKind.TS);
+  const result = { member: name, sha256: digest(bytes), statements: published.statements.map(node => ({
+    kind: ts.SyntaxKind[node.kind], sha256: digest(Buffer.from(node.getText(published))) })) };
+  if (!name.startsWith('src/')) return result;
+  const file = dir + '/' + name.replace(/\.d\.ts$/, '.ts');
+  const input = parse(file, blob(file), ts.ScriptKind.TS);
+  const map = new Map(typeDeclarations(input).map(s => [s.name.text, printer.printNode(ts.EmitHint.Unspecified, s, input)]));
+  result.source = file;
+  result.namedTypeShapes = typeDeclarations(published).map(s => ({ name: s.name.text,
+    printMatchesSource: printer.printNode(ts.EmitHint.Unspecified, s, published) === map.get(s.name.text) }));
+  return result;
+}
+
+function sortedLocalExports(record) {
+  return record.exports.filter(x => x.from === null).map(x => x.name + '=' + x.binding).sort();
+}
+
+const output = packages.map(([slug, directory]) => {
+  const raw = fs.readFileSync(path.join(packet, 'artifacts', slug + '-3.52.2.tgz'));
+  const files = inspectArchive(raw);
+  const bundles = Object.fromEntries([...files].filter(([f]) => /\.(js|mjs)$/.test(f))
+    .map(([f, bytes]) => [f, inspectRuntime(f, bytes)]));
+  const declarations = [...files].filter(([f]) => f.endsWith('.d.ts'))
+    .map(([f, b]) => inspectDeclarations('libs/ts-rest/' + directory, f, b));
+  const manifest = JSON.parse(files.get('package.json').toString());
+  const exportTargets = [manifest.main, manifest.module, manifest.exports['./package.json'],
+    ...Object.values(manifest.exports['.']), ...(manifest.types ? [manifest.types] : [])];
+  const exportsResolve = exportTargets.every(f => typeof f === 'string' && files.has(f.replace(/^\.\//, '')));
+  const esm = bundles['index.esm.js'];
+  const cjs = bundles['index.cjs.js'];
+  return { package: manifest.name, version: manifest.version, sourceCommit: revision,
+    archiveSha256: digest(raw), bytes: [...files.values()].reduce((n, b) => n + b.length, 0),
+    memberCount: files.size, bundles, declarations, exportTargets, exportsResolve,
+    declaredTypesField: manifest.types ?? null, publicExportBindingsMatch:
+      JSON.stringify(sortedLocalExports(esm)) === JSON.stringify(sortedLocalExports(cjs)),
+    exportCount: sortedLocalExports(esm).length, manifestDependencies: manifest.dependencies ?? {},
+    manifestPeers: manifest.peerDependencies ?? {} };
+});
+console.log(JSON.stringify(output, null, 2));
+~~~
+
+### `published-members.cjs`
+
+~~~javascript
+'use strict';
+
+const fs = require('node:fs');
+const path = require('node:path');
+const { createHash } = require('node:crypto');
+const { gunzipSync } = require('node:zlib');
+
+const root = process.argv[2];
+const report = JSON.parse(fs.readFileSync(path.join(root, 'packet-validation/archive-replay.json'), 'utf8'));
+const packet = path.join(root, 'packet-validation/packet/artifacts');
+const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
+const text = (field) => field.toString('utf8').replace(/\0.*$/s, '');
+const integer = (field, optional = false) => {
+  const value = text(field).trim();
+  if (optional && value === '') return null;
+  if (!/^[0-7]+$/.test(value)) throw new Error('Expected octal tar metadata');
+  return Number.parseInt(value, 8);
+};
+
+function correspondence(member, id) {
+  const source = 'libs/ts-rest/' + id;
+  if (member === 'README.md') return 'Fork root README.md via Nx asset copy';
+  if (member === 'CHANGELOG.md') return source + '/CHANGELOG.md via Nx asset copy';
+  if (member === 'package.json') return source + '/package.json plus Nx export/peer generation';
+  if (member === 'index.cjs.d.ts') return 'Generated declaration entrypoint forwarding to src/index.d.ts';
+  if (member === 'index.cjs.default.js' || member === 'index.cjs.mjs') return 'Generated CommonJS compatibility shim';
+  if (member === 'index.esm.js' || member === 'index.cjs.js') return source + '/src via tsc/Rollup; see named and module inventories';
+  if (member.endsWith('.d.ts')) return source + '/' + member.replace(/\.d\.ts$/, '.ts') + ' via tsc declarations';
+  throw new Error('Unexpected distribution member ' + member);
+}
+
+function archive(replayed, id) {
+  const compressed = fs.readFileSync(path.join(packet, 'rest-' + id + '-3.52.2.tgz'));
+  if (sha256(compressed) !== replayed.sha256) throw new Error('Archive digest differs');
+  const raw = gunzipSync(compressed, { maxOutputLength: 1048576 });
+  const expected = new Map(replayed.members.map((member) => [member.member, member]));
+  const members = [];
+  let offset = 0;
+  while (offset + 512 <= raw.length) {
+    const header = raw.subarray(offset, offset + 512);
+    if (header.every((value) => value === 0)) break;
+    const name = text(header.subarray(0, 100));
+    const member = name.slice('package/'.length);
+    if (!name.startsWith('package/') || !expected.has(member) || text(header.subarray(345, 500)) !== '') {
+      throw new Error('Unexpected tar path ' + name);
+    }
+    const type = header[156];
+    if (type !== 48 && type !== 0) throw new Error('Expected regular file');
+    const bytes = integer(header.subarray(124, 136));
+    const content = raw.subarray(offset + 512, offset + 512 + bytes);
+    const publishedSha256 = sha256(content);
+    const reference = expected.get(member);
+    if (content.length !== bytes || bytes !== reference.bytes || publishedSha256 !== reference.sha256) {
+      throw new Error('Member bytes differ: ' + member);
+    }
+    members.push({
+      member, type: 'regular', mode: integer(header.subarray(100, 108)).toString(8).padStart(4, '0'),
+      bytes, publishedSha256, uid: integer(header.subarray(108, 116), true), gid: integer(header.subarray(116, 124), true),
+      mtime: integer(header.subarray(136, 148), true), archiveOrder: members.length + 1,
+      expectedCorrespondence: correspondence(member, id), reproducedSha256: null, exactBytesMatch: null,
+    });
+    expected.delete(member);
+    offset += 512 + Math.ceil(bytes / 512) * 512;
+  }
+  if (expected.size !== 0 || raw.length - offset < 1024 || raw.subarray(offset).some(Boolean)) {
+    throw new Error('Missing members or invalid archive trailer');
+  }
+  return {
+    identity: replayed.identity, publishedSha256: replayed.sha256, gzipHeaderMtime: compressed.readUInt32LE(4),
+    result: 'Reproduction failed before target execution; no local output for comparison', members,
+  };
+}
+
+console.log(JSON.stringify([archive(report[0], 'core'), archive(report[1], 'open-api')], null, 2));
+~~~
