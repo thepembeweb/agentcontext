@@ -10,7 +10,7 @@ const queue = /(?:^|[/.-])(?:queue|sqs|execution|tasks?|triggers?|notifications?
 const connectors = /(?:^|[/.-])(?:aws|github|credentials?|secrets?|vault)(?:[/.-]|$)/i;
 const sharedRuntimePackages = new Set([
   "domain", "contracts", "ports", "application", "transport", "agent-framework",
-  "adapters-mock", "adapters-mongodb", "demo-runtime", "mock-handlers", "credential-management", "adapters-secrets-manager"
+  "adapters-mock", "adapters-mongodb", "demo-runtime", "mock-handlers", "credential-management", "adapters-secrets-manager", "rest-core", "rest-open-api"
 ].map(name => "@agentcontext/" + name));
 
 // A consumer can own suites even if the changed file belongs to one of its dependencies.
