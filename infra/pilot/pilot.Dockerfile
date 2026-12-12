@@ -12,7 +12,7 @@ FROM debian:trixie-slim@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe
 RUN apt-get update \
     && apt-get install -y --no-install-recommends --only-upgrade \
         libc-bin=2.41-12+deb13u6 libc6=2.41-12+deb13u6 \
-        libssl3t64=3.5.10-1~deb13u1 openssl-provider-legacy=3.5.10-1~deb13u1 \
+        libssl3t64=3.5.10-1~deb13u1 openssl-provider-legacy=3.5.10-1~deb13u1 gzip=1.13-1+deb13u1 \
     && rm -rf /var/lib/apt/lists/*
 RUN groupadd --gid 1000 node && useradd --uid 1000 --gid node --no-create-home --no-log-init node
 WORKDIR /opt/agentcontext
