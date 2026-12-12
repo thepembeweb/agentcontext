@@ -1,5 +1,5 @@
-import type { ClientInferRequest, ClientInferResponses } from "@sapporta/rest-core";
-import type { SchemaTransformerSync } from "@sapporta/rest-open-api";
+import type { ClientInferRequest, ClientInferResponses } from "@agentcontext/rest-core";
+import type { SchemaTransformerSync } from "@agentcontext/rest-open-api";
 import { expect, expectTypeOf, it } from "vitest";
 import { z } from "zod";
 import { apiContract, CreateGrantInput, GrantResponse } from "./index";

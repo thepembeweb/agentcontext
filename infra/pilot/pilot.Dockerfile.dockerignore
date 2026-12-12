@@ -6,6 +6,8 @@
 !packages/
 !packages/**/
 !packages/**/package.json
+!packages/rest-core/LICENSE
+!packages/rest-open-api/LICENSE
 !packages/**/src/**
 !apps/
 !apps/api/

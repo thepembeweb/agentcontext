@@ -4,6 +4,10 @@ settings:
   autoInstallPeers: true
   excludeLinksFromLockfile: false
 
+overrides:
+  '@langchain/langgraph@1.0.1>uuid': 11.1.1
+  '@langchain/langgraph-sdk@1.0.3>uuid': 11.1.1
+
 importers:
 
   .:
@@ -389,10 +393,13 @@ importers:
         version: link:../ports
       '@langchain/langgraph':
         specifier: 1.0.1
-        version: 1.0.1(@langchain/core@1.5.1(openai@7.68.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(zod@4.6.7)))(react-dom@19.1.1(react@19.1.1))(react@19.1.1)(zod-to-json-schema@3.25.0(zod@4.6.7))(zod@4.6.7)
+        version: 1.0.1(@langchain/core@1.5.1(openai@7.68.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(zod@4.6.7)))(react-dom@19.1.1(react@19.1.1))(react@19.1.1)(zod-to-json-schema@3.25.2(zod@4.6.7))(zod@4.6.7)
       '@langchain/langgraph-checkpoint':
         specifier: 1.2.3
         version: 1.2.3(@langchain/core@1.5.1(openai@7.68.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(zod@4.6.7)))
+      zod-to-json-schema:
+        specifier: 3.25.2
+        version: 3.25.2(zod@4.6.7)
     devDependencies:
       typescript:
         specifier: 5.9.3
@@ -406,9 +413,9 @@ importers:
       '@agentcontext/contracts':
         specifier: workspace:*
         version: link:../contracts
-      '@sapporta/rest-core':
-        specifier: 3.52.2
-        version: 3.52.2(@types/node@22.18.11)(zod@4.6.7)
+      '@agentcontext/rest-core':
+        specifier: workspace:*
+        version: link:../rest-core
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -441,12 +448,12 @@ importers:
       '@agentcontext/domain':
         specifier: workspace:*
         version: link:../domain
-      '@sapporta/rest-core':
-        specifier: 3.52.2
-        version: 3.52.2(@types/node@22.18.11)(zod@4.6.7)
-      '@sapporta/rest-open-api':
-        specifier: 3.52.2
-        version: 3.52.2(@sapporta/rest-core@3.52.2(@types/node@22.18.11)(zod@4.6.7))(zod@4.6.7)
+      '@agentcontext/rest-core':
+        specifier: workspace:*
+        version: link:../rest-core
+      '@agentcontext/rest-open-api':
+        specifier: workspace:*
+        version: link:../rest-open-api
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -559,6 +566,29 @@ importers:
       '@agentcontext/domain':
         specifier: workspace:*
         version: link:../domain
+    devDependencies:
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+
+  packages/rest-core:
+    dependencies:
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+
+  packages/rest-open-api:
+    dependencies:
+      '@agentcontext/rest-core':
+        specifier: workspace:*
+        version: link:../rest-core
+      openapi3-ts:
+        specifier: 2.0.2
+        version: 2.0.2
     devDependencies:
       typescript:
         specifier: 5.9.3
@@ -1436,21 +1466,6 @@ packages:
     resolution: {integrity: sha512-/W1LBsMeQAdiCuH3Z2gkRspl3mlxL+butknhq4vXjmxO45vuT08BqhehxDoE4YS+m6s9lhpq6M9/PjTEAg8PYw==}
     cpu: [x64]
     os: [win32]
-
-  '@sapporta/rest-core@3.52.2':
-    resolution: {integrity: sha512-EtOYEXZwCPgdEsl6tTWzo4ORRSwiXIZBfKtyrv2+YkXRYU4Nn8tU21FzxsJqmLg9Jk2FDXngaXt8xYWpZGRjzg==}
-    peerDependencies:
-      '@types/node': ^18.18.7 || >=20.8.4
-      zod: ^4.0.0
-    peerDependenciesMeta:
-      '@types/node':
-        optional: true
-
-  '@sapporta/rest-open-api@3.52.2':
-    resolution: {integrity: sha512-iaYg8vRLHSZBzhLEuXGrRF7fAi7/tPuARW8yR7NoI0WAWxx2W7fgEJKzHFLionT4qaE30Qr2USYQfe/2YTWnTw==}
-    peerDependencies:
-      '@sapporta/rest-core': ~3.52.0
-      zod: ^4.0.0
 
   '@smithy/core@3.41.1':
     resolution: {integrity: sha512-24LyiHSY0R/MLcbTylurWXU6Uy4lzI6KJgsdzxkNnjT9/OLWc2zGPb/3k5AM1f0vcgCGrExanUG339t+TBiIrA==}
@@ -2868,14 +2883,8 @@ packages:
   uri-js@4.4.1:
     resolution: {integrity: sha512-7rKUyy33Q1yc98pQ1DAmLtwX109F7TIfWlW1Ydo8Wl1ii1SeHieeh0HHfPeL2fMXK6z0s8ecKs9frCuLJvndBg==}
 
-  uuid@10.0.0:
-    resolution: {integrity: sha512-8XkAphELsDnEGrDxUOHB3RGvXz6TeuYSGEZBOjtTtPm2lwhGBjLgOzLHB63IUWfBpNucQjND6d3AOudO+H3RWQ==}
-    deprecated: uuid@10 and below is no longer supported.  For ESM codebases, update to uuid@latest.  For CommonJS codebases, use uuid@11 (but be aware this version will likely be deprecated in 2028).
-    hasBin: true
-
-  uuid@9.0.1:
-    resolution: {integrity: sha512-b+1eJOlsR9K8HJpow9Ok3fiWOWSIcIzXodvv0rQjVoOVNpWMpxf1wZNpt4y9h10odCNrqnYp1OBzRktckBe3sA==}
-    deprecated: uuid@10 and below is no longer supported.  For ESM codebases, update to uuid@latest.  For CommonJS codebases, use uuid@11 (but be aware this version will likely be deprecated in 2028).
+  uuid@11.1.1:
+    resolution: {integrity: sha512-vIYxrBCC/N/K+Js3qSN88go7kIfNPssr/hHCesKCQNAjmgvYS2oqr69kIufEG+O4+PfezOH4EbIeHCfFov8ZgQ==}
     hasBin: true
 
   vfile-message@4.0.4:
@@ -3018,10 +3027,10 @@ packages:
     resolution: {integrity: sha512-U/PBtDf35ff0D8X8D0jfdzHYEPFxAI7jJlxZXwCSez5M3190m+QobIfh+sWDWSHMCWWJN2AWamkegn6vr6YBTw==}
     engines: {node: '>=18'}
 
-  zod-to-json-schema@3.25.0:
-    resolution: {integrity: sha512-HvWtU2UG41LALjajJrML6uQejQhNJx+JBO9IflpSja4R03iNWfKXrj6W2h7ljuLyc1nKS+9yDyL/9tD1U/yBnQ==}
+  zod-to-json-schema@3.25.2:
+    resolution: {integrity: sha512-O/PgfnpT1xKSDeQYSCfRI5Gy3hPf91mKVDuYLUHZJMiDFptvP41MSnWofm8dnCm0256ZNfZIM7DSzuSMAFnjHA==}
     peerDependencies:
-      zod: ^3.25 || ^4
+      zod: ^3.25.28 || ^4
 
   zod@4.6.7:
     resolution: {integrity: sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==}
@@ -3729,21 +3738,21 @@ snapshots:
     dependencies:
       p-queue: 6.6.2
       p-retry: 4.6.2
-      uuid: 9.0.1
+      uuid: 11.1.1
     optionalDependencies:
       '@langchain/core': 1.5.1(openai@7.68.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(zod@4.6.7))
       react: 19.1.1
       react-dom: 19.1.1(react@19.1.1)
 
-  '@langchain/langgraph@1.0.1(@langchain/core@1.5.1(openai@7.68.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(zod@4.6.7)))(react-dom@19.1.1(react@19.1.1))(react@19.1.1)(zod-to-json-schema@3.25.0(zod@4.6.7))(zod@4.6.7)':
+  '@langchain/langgraph@1.0.1(@langchain/core@1.5.1(openai@7.68.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(zod@4.6.7)))(react-dom@19.1.1(react@19.1.1))(react@19.1.1)(zod-to-json-schema@3.25.2(zod@4.6.7))(zod@4.6.7)':
     dependencies:
       '@langchain/core': 1.5.1(openai@7.68.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(zod@4.6.7))
       '@langchain/langgraph-checkpoint': 1.2.3(@langchain/core@1.5.1(openai@7.68.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(zod@4.6.7)))
       '@langchain/langgraph-sdk': 1.0.3(@langchain/core@1.5.1(openai@7.68.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(zod@4.6.7)))(react-dom@19.1.1(react@19.1.1))(react@19.1.1)
-      uuid: 10.0.0
+      uuid: 11.1.1
       zod: 4.6.7
     optionalDependencies:
-      zod-to-json-schema: 3.25.0(zod@4.6.7)
+      zod-to-json-schema: 3.25.2(zod@4.6.7)
     transitivePeerDependencies:
       - react
       - react-dom
@@ -3855,18 +3864,6 @@ snapshots:
 
   '@rollup/rollup-win32-x64-msvc@4.68.8':
     optional: true
-
-  '@sapporta/rest-core@3.52.2(@types/node@22.18.11)(zod@4.6.7)':
-    dependencies:
-      zod: 4.6.7
-    optionalDependencies:
-      '@types/node': 22.18.11
-
-  '@sapporta/rest-open-api@3.52.2(@sapporta/rest-core@3.52.2(@types/node@22.18.11)(zod@4.6.7))(zod@4.6.7)':
-    dependencies:
-      '@sapporta/rest-core': 3.52.2(@types/node@22.18.11)(zod@4.6.7)
-      openapi3-ts: 2.0.2
-      zod: 4.6.7
 
   '@smithy/core@3.41.1':
     dependencies:
@@ -5582,9 +5579,7 @@ snapshots:
     dependencies:
       punycode: 2.3.1
 
-  uuid@10.0.0: {}
-
-  uuid@9.0.1: {}
+  uuid@11.1.1: {}
 
   vfile-message@4.0.4:
     dependencies:
@@ -5810,10 +5805,9 @@ snapshots:
 
   yoctocolors-cjs@2.1.3: {}
 
-  zod-to-json-schema@3.25.0(zod@4.6.7):
+  zod-to-json-schema@3.25.2(zod@4.6.7):
     dependencies:
       zod: 4.6.7
-    optional: true
 
   zod@4.6.7: {}
 

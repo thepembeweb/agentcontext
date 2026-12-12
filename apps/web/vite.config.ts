@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 import { defineConfig } from "vite";
 import react from "@vitejs/plugin-react";
 
@@ -20,11 +21,21 @@ export default defineConfig(({ mode, command }) => {
         }
       }
     }, {
+      name: "emit-rest-core-license",
+      apply: "build",
+      generateBundle() {
+        this.emitFile({
+          type: "asset",
+          fileName: "licenses/ts-rest-MIT.txt",
+          source: readFileSync(new URL("../../packages/rest-core/LICENSE", import.meta.url), "utf8")
+        });
+      }
+    }, {
       name: "verify-live-composition",
       generateBundle(_options,bundle) {
         for (const output of Object.values(bundle)) {
           if (output.type === "chunk" && Object.keys(output.modules).some(id =>
-            /[/\\](?:openai|mongodb|adapters-openai|adapters-mongodb)[/\\]/u.test(id))) {
+            /[/\\](?:openai|mongodb|adapters-openai|adapters-mongodb|rest-open-api)[/\\]/u.test(id))) {
             this.error("Server-only provider module in browser bundle: " + output.fileName);
           }
         }

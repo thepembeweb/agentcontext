@@ -39,7 +39,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 22.19.0
+          node-version: 22.24.0
       - id: prepare
         env:
           CI_PHASE: prepare
@@ -74,7 +74,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 22.19.0
+          node-version: 22.24.0
       - name: Verify each required job in this attempt
         env:
           CI_PHASE: aggregate

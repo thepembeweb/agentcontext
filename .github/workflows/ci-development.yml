@@ -27,7 +27,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 22.19.0
+          node-version: 22.24.0
       - id: select
         continue-on-error: true
         run: node scripts/ci/development.mjs
@@ -76,7 +76,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
-          node-version: 22.19.0
+          node-version: 22.24.0
       - name: Verify selected jobs
         env:
           CI_PLAN: ${{ needs.plan.outputs.validation }}

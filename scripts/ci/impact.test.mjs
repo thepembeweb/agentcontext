@@ -145,7 +145,7 @@ test("shared execution and retrieval changes retain consumer reasons without dir
 });
 
 for (const name of ["domain", "contracts", "ports", "application", "transport", "agent-framework",
-  "adapters-mock", "adapters-mongodb", "demo-runtime", "mock-handlers", "credential-management", "adapters-secrets-manager"]) {
+  "adapters-mock", "adapters-mongodb", "demo-runtime", "mock-handlers", "credential-management", "adapters-secrets-manager", "rest-core", "rest-open-api"]) {
   test("unclassified " + name + " modules fail conservatively", () => {
     const path = "packages/" + name + "/src/new-module.ts";
     const plan = workspacePlan(path);

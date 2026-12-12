@@ -17,7 +17,8 @@
     "@agentcontext/domain": "workspace:*",
     "@agentcontext/ports": "workspace:*",
     "@langchain/langgraph-checkpoint": "1.2.3",
-    "@langchain/langgraph": "1.0.1"
+    "@langchain/langgraph": "1.0.1",
+    "zod-to-json-schema": "3.25.2"
   },
   "devDependencies": {
     "typescript": "5.9.3",
