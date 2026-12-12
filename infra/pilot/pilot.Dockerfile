@@ -1,4 +1,4 @@
-FROM node:22.19.0-bookworm-slim@sha256:cff78eb5aa1cf27dc2b6aeea9d31366415a43e9a9ea0ddec00d780b2b66fad0f AS workspace
+FROM node:22.24.0-trixie-slim@sha256:da924ad3f63821db0b36c849e9bef925fed4201f7d6172944e6c9a2a95f84db2 AS workspace
 WORKDIR /opt/agentcontext
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml tsconfig.base.json ./
 COPY packages/ packages/
@@ -7,7 +7,7 @@ COPY apps/credential-worker/ apps/credential-worker/
 COPY apps/web/package.json apps/web/package.json
 RUN corepack enable && pnpm install --prod --frozen-lockfile
 
-FROM debian:bookworm-slim@sha256:311f7a192fd9a92b165a86b32fa3aae9005b11849bfb1db2d4fd784559ee464f AS runtime
+FROM debian:trixie-slim@sha256:ab3b3c8c5159eebfca4376430132d53c4d425f869c765ecbe47177a030da575d AS runtime
 RUN groupadd --gid 1000 node && useradd --uid 1000 --gid node --no-create-home --no-log-init node
 WORKDIR /opt/agentcontext
 COPY --from=workspace /usr/local/bin/node /usr/local/bin/node

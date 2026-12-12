@@ -388,8 +388,8 @@ importers:
         specifier: workspace:*
         version: link:../ports
       '@langchain/langgraph':
-        specifier: 1.0.1
-        version: 1.0.1(@langchain/core@1.5.1(openai@7.68.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(zod@4.6.7)))(react-dom@19.1.1(react@19.1.1))(react@19.1.1)(zod-to-json-schema@3.25.0(zod@4.6.7))(zod@4.6.7)
+        specifier: 1.8.0
+        version: 1.8.0(@langchain/core@1.5.1(openai@7.68.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(zod@4.6.7)))(react-dom@19.1.1(react@19.1.1))(react@19.1.1)(zod@4.6.7)
       '@langchain/langgraph-checkpoint':
         specifier: 1.2.3
         version: 1.2.3(@langchain/core@1.5.1(openai@7.68.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(zod@4.6.7)))
@@ -406,9 +406,9 @@ importers:
       '@agentcontext/contracts':
         specifier: workspace:*
         version: link:../contracts
-      '@sapporta/rest-core':
-        specifier: 3.52.2
-        version: 3.52.2(@types/node@22.18.11)(zod@4.6.7)
+      '@agentcontext/rest-core':
+        specifier: workspace:*
+        version: link:../rest-core
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -441,12 +441,12 @@ importers:
       '@agentcontext/domain':
         specifier: workspace:*
         version: link:../domain
-      '@sapporta/rest-core':
-        specifier: 3.52.2
-        version: 3.52.2(@types/node@22.18.11)(zod@4.6.7)
-      '@sapporta/rest-open-api':
-        specifier: 3.52.2
-        version: 3.52.2(@sapporta/rest-core@3.52.2(@types/node@22.18.11)(zod@4.6.7))(zod@4.6.7)
+      '@agentcontext/rest-core':
+        specifier: workspace:*
+        version: link:../rest-core
+      '@agentcontext/rest-open-api':
+        specifier: workspace:*
+        version: link:../rest-open-api
       zod:
         specifier: 4.6.7
         version: 4.6.7
@@ -559,6 +559,29 @@ importers:
       '@agentcontext/domain':
         specifier: workspace:*
         version: link:../domain
+    devDependencies:
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+
+  packages/rest-core:
+    dependencies:
+      zod:
+        specifier: 4.6.7
+        version: 4.6.7
+    devDependencies:
+      typescript:
+        specifier: 5.9.3
+        version: 5.9.3
+
+  packages/rest-open-api:
+    dependencies:
+      '@agentcontext/rest-core':
+        specifier: workspace:*
+        version: link:../rest-core
+      openapi3-ts:
+        specifier: 2.0.2
+        version: 2.0.2
     devDependencies:
       typescript:
         specifier: 5.9.3
@@ -1255,30 +1278,27 @@ packages:
     peerDependencies:
       '@langchain/core': ^1.1.48
 
-  '@langchain/langgraph-sdk@1.0.3':
-    resolution: {integrity: sha512-6M4i0XsVO5Eb2vv/3OtIPHW3UqO4zYyXl6AOfS0Jf6d7JiWiSXqzLN8UoS0hpu1ItkcW1j575CRiP/6jn6XXFg==}
+  '@langchain/langgraph-sdk@1.18.1':
+    resolution: {integrity: sha512-FSqgiaXW3/2DfkDaYUTfLDS97/r7Buz5OWNNlwJE8tooZDwwYlQEDqWm7ZQfhK2YNord9W6qhhwM+UEb1C29hg==}
     peerDependencies:
-      '@langchain/core': ^1.0.1
+      '@langchain/core': ^1.3.2
       react: ^18 || ^19
       react-dom: ^18 || ^19
     peerDependenciesMeta:
-      '@langchain/core':
-        optional: true
       react:
         optional: true
       react-dom:
         optional: true
 
-  '@langchain/langgraph@1.0.1':
-    resolution: {integrity: sha512-7y8OTDLrHrpJ55Y5x7c7zU2BbqNllXwxM106Xrd+NaQB5CpEb4hbUfIwe4XmhhscKPwvhXAq3tjeUxw9MCiurQ==}
+  '@langchain/langgraph@1.8.0':
+    resolution: {integrity: sha512-xjlh+5lmyRktlWQTSEKuaHjoJf8m0TEA+gG9XhjWmAq8X3J8lUQJs1Iy+sbo9t7bFR6gNyfjANIFZh6cNgaw+g==}
     engines: {node: '>=18'}
     peerDependencies:
-      '@langchain/core': ^1.0.1
-      zod: ^3.25.32 || ^4.1.0
-      zod-to-json-schema: ^3.x
-    peerDependenciesMeta:
-      zod-to-json-schema:
-        optional: true
+      '@langchain/core': ^1.3.4
+      zod: ^3.25.32 || ^4.2.0
+
+  '@langchain/protocol@0.0.21':
+    resolution: {integrity: sha512-HJS8Cd5GJ437MIrCnbrPHx0FJcluyOk5HdZzD081ap4SBzfWpAj/6AtI7fqpNSMo6VZEoEdaN9fIts8R0XR1AQ==}
 
   '@mongodb-js/saslprep@1.6.3':
     resolution: {integrity: sha512-aHGFvT95c82CoQ7hb6qXpz8Hcc5PJb3ZtQ+P01QDBbyQday0mjcrJPeNJOHCgWe0pGX0zKmKP+1mWi/I/BCX9Q==}
@@ -1437,21 +1457,6 @@ packages:
     cpu: [x64]
     os: [win32]
 
-  '@sapporta/rest-core@3.52.2':
-    resolution: {integrity: sha512-EtOYEXZwCPgdEsl6tTWzo4ORRSwiXIZBfKtyrv2+YkXRYU4Nn8tU21FzxsJqmLg9Jk2FDXngaXt8xYWpZGRjzg==}
-    peerDependencies:
-      '@types/node': ^18.18.7 || >=20.8.4
-      zod: ^4.0.0
-    peerDependenciesMeta:
-      '@types/node':
-        optional: true
-
-  '@sapporta/rest-open-api@3.52.2':
-    resolution: {integrity: sha512-iaYg8vRLHSZBzhLEuXGrRF7fAi7/tPuARW8yR7NoI0WAWxx2W7fgEJKzHFLionT4qaE30Qr2USYQfe/2YTWnTw==}
-    peerDependencies:
-      '@sapporta/rest-core': ~3.52.0
-      zod: ^4.0.0
-
   '@smithy/core@3.41.1':
     resolution: {integrity: sha512-24LyiHSY0R/MLcbTylurWXU6Uy4lzI6KJgsdzxkNnjT9/OLWc2zGPb/3k5AM1f0vcgCGrExanUG339t+TBiIrA==}
     engines: {node: '>=18.0.0'}
@@ -1546,9 +1551,6 @@ packages:
 
   '@types/react@19.1.16':
     resolution: {integrity: sha512-WBM/nDbEZmDUORKnh5i1bTnAz6vTohUf9b8esSMu+b24+srbaxa04UbJgWx78CVfNXA20sNu0odEIluZDFdCog==}
-
-  '@types/retry@0.12.0':
-    resolution: {integrity: sha512-wWKOClTTiizcZhXnPY4wikVAwmdYHp8q6DmC+EJUzAMsycb7HB32Kh9RN4+0gExjmPmZSAQjgURXIGATPegAvA==}
 
   '@types/statuses@2.0.6':
     resolution: {integrity: sha512-xMAgYwceFhRA2zY+XbEA7mxYbA093wdiW8Vu6gZPGWy9cmOyU9XesH1tNcEWsKFd5Vzrqx5T3D38PWx1FIIXkA==}
@@ -1933,6 +1935,9 @@ packages:
   eventemitter3@4.0.7:
     resolution: {integrity: sha512-8guHBZCwKnFhYdHr2ysuRWErTwhoN2X8XELRlrRwpmfeY2jjuUN4taQMsULKUVo1K4DvZl+0pgfyoysHxvmvEw==}
 
+  eventemitter3@5.0.4:
+    resolution: {integrity: sha512-mlsTRyGaPBjPedk6Bvw+aqbsXDtoAyAzm5MO7JgU+yVRyMQ5O8bD4Kcci7BS85f93veegeCPkL8R4GLClnjLFw==}
+
   expect-type@1.4.0:
     resolution: {integrity: sha512-KfYbmpRm0VbLjEvVa9yGwCi9GI34xvi7A/HXYWQO65CSD2u3MczUJSuwXKFIxlGsgBQizV9q5J9NHj4VG0n+pA==}
     engines: {node: '>=12.0.0'}
@@ -2100,6 +2105,10 @@ packages:
 
   is-hexadecimal@2.0.1:
     resolution: {integrity: sha512-DgZQp241c8oO6cA1SbTEWiXeoxV42vlcJxgH+B3hi1AiqqKruZR3ZGF8In3fj4+/y/7rHvlOZLZtgJ/4ttYGZg==}
+
+  is-network-error@1.3.2:
+    resolution: {integrity: sha512-PhBY86zaxNZUuWP6h13Vu5oFe0XY6/UlKzQnYFELzGVHygP3MxmvTfYSG7GN3aIab/iWudSMgjSnG9Dq+nHrgA==}
+    engines: {node: '>=16'}
 
   is-node-process@1.2.0:
     resolution: {integrity: sha512-Vg4o6/fqPxIjtxgUH5QLJhwZ7gW5diGCVlXpuUfELC62CuxM1iHcRe51f2W1FDy04Ai4KJkagKjx3XaqyfRKXw==}
@@ -2455,13 +2464,21 @@ packages:
     resolution: {integrity: sha512-RwFpb72c/BhQLEXIZ5K2e+AhgNVmIejGlTgiB9MzZ0e93GRvqZ7uSi0dvRF7/XIXDeNkra2fNHBxTyPDGySpjQ==}
     engines: {node: '>=8'}
 
-  p-retry@4.6.2:
-    resolution: {integrity: sha512-312Id396EbJdvRONlngUx0NydfrIQ5lsYu0znKVUzVvArzEIt08V1qhtyESbGVd1FGX7UKtiFp5uwKZdM8wIuQ==}
-    engines: {node: '>=8'}
+  p-queue@9.3.5:
+    resolution: {integrity: sha512-Lki/zhXFVmDhesBUn/yHRLW9Bte7mE7xoFHzTR8sIomV7a2z+LxYAPkGvdfidNiu4fKSfjtawixxSHcZci5QcQ==}
+    engines: {node: '>=20'}
+
+  p-retry@7.1.1:
+    resolution: {integrity: sha512-J5ApzjyRkkf601HpEeykoiCvzHQjWxPAHhyjFcEUP2SWq0+35NKh8TLhpLw+Dkq5TZBFvUM6UigdE9hIVYTl5w==}
+    engines: {node: '>=20'}
 
   p-timeout@3.2.0:
     resolution: {integrity: sha512-rhIwUycgwwKcP9yTOOFK/AKsAopjjCakVqLHePO3CC6Mir1Z99xT+R63jZxAT5lFZLa2inS5h+ZS2GvR99/FBg==}
     engines: {node: '>=8'}
+
+  p-timeout@7.0.2:
+    resolution: {integrity: sha512-prbX4Z3YszrFNgH+MW5Zoeq3baXrMtP/MQnFeET90UB/GtGcGDQ5Usg9OCy6ETjTTntOw1SL2z9fMPUppN3Guw==}
+    engines: {node: '>=20'}
 
   parse-entities@4.0.2:
     resolution: {integrity: sha512-GG2AQYWoLgL877gQIKeRPGO1xF9+eG1ujIb5soS5gPvLQ1y2o8FL90w2QWNdf9I361Mpp7726c+lj3U0qK1uGw==}
@@ -2585,10 +2602,6 @@ packages:
   ret@0.5.1:
     resolution: {integrity: sha512-Z/nyvABwcRnRD2mMP7Kz6G1dFZZqX1mNErOnxF42OCQKE07b9k9hK9SQxHL3LFEZUdzQaLM4dId1E/E6Vm4WhA==}
     engines: {node: '>=10'}
-
-  retry@0.13.1:
-    resolution: {integrity: sha512-XQBQ3I8W1Cge0Seh+6gjj03LbmRFWuoszgK9ooCpwYIrhhoO80pfq4cUkU5DkknwfOfFteRwlZ56PYOGYyFWdg==}
-    engines: {node: '>= 4'}
 
   rettime@0.7.0:
     resolution: {integrity: sha512-LPRKoHnLKd/r3dVxcwO7vhCW+orkOGj9ViueosEBK6ie89CijnfRlhaDhHq/3Hxu4CkWQtxwlBG0mzTQY6uQjw==}
@@ -2868,16 +2881,6 @@ packages:
   uri-js@4.4.1:
     resolution: {integrity: sha512-7rKUyy33Q1yc98pQ1DAmLtwX109F7TIfWlW1Ydo8Wl1ii1SeHieeh0HHfPeL2fMXK6z0s8ecKs9frCuLJvndBg==}
 
-  uuid@10.0.0:
-    resolution: {integrity: sha512-8XkAphELsDnEGrDxUOHB3RGvXz6TeuYSGEZBOjtTtPm2lwhGBjLgOzLHB63IUWfBpNucQjND6d3AOudO+H3RWQ==}
-    deprecated: uuid@10 and below is no longer supported.  For ESM codebases, update to uuid@latest.  For CommonJS codebases, use uuid@11 (but be aware this version will likely be deprecated in 2028).
-    hasBin: true
-
-  uuid@9.0.1:
-    resolution: {integrity: sha512-b+1eJOlsR9K8HJpow9Ok3fiWOWSIcIzXodvv0rQjVoOVNpWMpxf1wZNpt4y9h10odCNrqnYp1OBzRktckBe3sA==}
-    deprecated: uuid@10 and below is no longer supported.  For ESM codebases, update to uuid@latest.  For CommonJS codebases, use uuid@11 (but be aware this version will likely be deprecated in 2028).
-    hasBin: true
-
   vfile-message@4.0.4:
     resolution: {integrity: sha512-66ycRswIkNmHH9PHku7ADtv5RVwgIrOcuv3J8Svz6h4qgGRrKVa+9/neuKyJZUXyOpYwLTvS+whZ4R2urHHgQg==}
 
@@ -3017,11 +3020,6 @@ packages:
   yoctocolors-cjs@2.1.3:
     resolution: {integrity: sha512-U/PBtDf35ff0D8X8D0jfdzHYEPFxAI7jJlxZXwCSez5M3190m+QobIfh+sWDWSHMCWWJN2AWamkegn6vr6YBTw==}
     engines: {node: '>=18'}
-
-  zod-to-json-schema@3.25.0:
-    resolution: {integrity: sha512-HvWtU2UG41LALjajJrML6uQejQhNJx+JBO9IflpSja4R03iNWfKXrj6W2h7ljuLyc1nKS+9yDyL/9tD1U/yBnQ==}
-    peerDependencies:
-      zod: ^3.25 || ^4
 
   zod@4.6.7:
     resolution: {integrity: sha512-g8W2D2kU6a8untc053fX1uVBKzM7yqAxW/3zwk83+6RyF2+SKOuV+c0wBDhUwzV1PaGapmZH+rmcUzPf+3CGwg==}
@@ -3725,28 +3723,30 @@ snapshots:
     dependencies:
       '@langchain/core': 1.5.1(openai@7.68.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(zod@4.6.7))
 
-  '@langchain/langgraph-sdk@1.0.3(@langchain/core@1.5.1(openai@7.68.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(zod@4.6.7)))(react-dom@19.1.1(react@19.1.1))(react@19.1.1)':
+  '@langchain/langgraph-sdk@1.18.1(@langchain/core@1.5.1(openai@7.68.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(zod@4.6.7)))(react-dom@19.1.1(react@19.1.1))(react@19.1.1)':
     dependencies:
-      p-queue: 6.6.2
-      p-retry: 4.6.2
-      uuid: 9.0.1
-    optionalDependencies:
       '@langchain/core': 1.5.1(openai@7.68.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(zod@4.6.7))
+      '@langchain/protocol': 0.0.21
+      '@types/json-schema': 7.0.15
+      p-queue: 9.3.5
+      p-retry: 7.1.1
+    optionalDependencies:
       react: 19.1.1
       react-dom: 19.1.1(react@19.1.1)
 
-  '@langchain/langgraph@1.0.1(@langchain/core@1.5.1(openai@7.68.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(zod@4.6.7)))(react-dom@19.1.1(react@19.1.1))(react@19.1.1)(zod-to-json-schema@3.25.0(zod@4.6.7))(zod@4.6.7)':
+  '@langchain/langgraph@1.8.0(@langchain/core@1.5.1(openai@7.68.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(zod@4.6.7)))(react-dom@19.1.1(react@19.1.1))(react@19.1.1)(zod@4.6.7)':
     dependencies:
       '@langchain/core': 1.5.1(openai@7.68.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(zod@4.6.7))
       '@langchain/langgraph-checkpoint': 1.2.3(@langchain/core@1.5.1(openai@7.68.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(zod@4.6.7)))
-      '@langchain/langgraph-sdk': 1.0.3(@langchain/core@1.5.1(openai@7.68.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(zod@4.6.7)))(react-dom@19.1.1(react@19.1.1))(react@19.1.1)
-      uuid: 10.0.0
+      '@langchain/langgraph-sdk': 1.18.1(@langchain/core@1.5.1(openai@7.68.0(@aws-sdk/credential-provider-node@3.972.100)(@smithy/signature-v4@5.7.5)(zod@4.6.7)))(react-dom@19.1.1(react@19.1.1))(react@19.1.1)
+      '@langchain/protocol': 0.0.21
+      '@standard-schema/spec': 1.1.0
       zod: 4.6.7
-    optionalDependencies:
-      zod-to-json-schema: 3.25.0(zod@4.6.7)
     transitivePeerDependencies:
       - react
       - react-dom
+
+  '@langchain/protocol@0.0.21': {}
 
   '@mongodb-js/saslprep@1.6.3':
     dependencies:
@@ -3855,18 +3855,6 @@ snapshots:
 
   '@rollup/rollup-win32-x64-msvc@4.68.8':
     optional: true
-
-  '@sapporta/rest-core@3.52.2(@types/node@22.18.11)(zod@4.6.7)':
-    dependencies:
-      zod: 4.6.7
-    optionalDependencies:
-      '@types/node': 22.18.11
-
-  '@sapporta/rest-open-api@3.52.2(@sapporta/rest-core@3.52.2(@types/node@22.18.11)(zod@4.6.7))(zod@4.6.7)':
-    dependencies:
-      '@sapporta/rest-core': 3.52.2(@types/node@22.18.11)(zod@4.6.7)
-      openapi3-ts: 2.0.2
-      zod: 4.6.7
 
   '@smithy/core@3.41.1':
     dependencies:
@@ -3982,8 +3970,6 @@ snapshots:
   '@types/react@19.1.16':
     dependencies:
       csstype: 3.2.4
-
-  '@types/retry@0.12.0': {}
 
   '@types/statuses@2.0.6': {}
 
@@ -4463,6 +4449,8 @@ snapshots:
 
   eventemitter3@4.0.7: {}
 
+  eventemitter3@5.0.4: {}
+
   expect-type@1.4.0: {}
 
   extend@3.0.2: {}
@@ -4631,6 +4619,8 @@ snapshots:
       is-extglob: 2.1.1
 
   is-hexadecimal@2.0.1: {}
+
+  is-network-error@1.3.2: {}
 
   is-node-process@1.2.0: {}
 
@@ -5152,14 +5142,20 @@ snapshots:
       eventemitter3: 4.0.7
       p-timeout: 3.2.0
 
-  p-retry@4.6.2:
+  p-queue@9.3.5:
     dependencies:
-      '@types/retry': 0.12.0
-      retry: 0.13.1
+      eventemitter3: 5.0.4
+      p-timeout: 7.0.2
+
+  p-retry@7.1.1:
+    dependencies:
+      is-network-error: 1.3.2
 
   p-timeout@3.2.0:
     dependencies:
       p-finally: 1.0.0
+
+  p-timeout@7.0.2: {}
 
   parse-entities@4.0.2:
     dependencies:
@@ -5303,8 +5299,6 @@ snapshots:
   resolve-pkg-maps@1.0.0: {}
 
   ret@0.5.1: {}
-
-  retry@0.13.1: {}
 
   rettime@0.7.0: {}
 
@@ -5582,10 +5576,6 @@ snapshots:
     dependencies:
       punycode: 2.3.1
 
-  uuid@10.0.0: {}
-
-  uuid@9.0.1: {}
-
   vfile-message@4.0.4:
     dependencies:
       '@types/unist': 3.0.3
@@ -5809,11 +5799,6 @@ snapshots:
   yocto-queue@0.1.0: {}
 
   yoctocolors-cjs@2.1.3: {}
-
-  zod-to-json-schema@3.25.0(zod@4.6.7):
-    dependencies:
-      zod: 4.6.7
-    optional: true
 
   zod@4.6.7: {}
 

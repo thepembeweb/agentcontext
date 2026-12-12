@@ -1,4 +1,4 @@
-import { generateOpenApi, type SchemaTransformerSync } from "@sapporta/rest-open-api";
+import { generateOpenApi, type SchemaTransformerSync } from "@agentcontext/rest-open-api";
 import { z } from "zod";
 import { apiContract } from "./index";
 

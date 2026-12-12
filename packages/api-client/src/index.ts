@@ -2,7 +2,7 @@ import { AgentDatasetInputDto, AgentDatasetVersionInputDto, AgentEvalSubmitDto, 
 import {consumeRunStream, RunAccessLost} from "./execution-stream";
 export {RunAccessLost} from "./execution-stream";
 import {RunStartDto,type RunPage} from "@agentcontext/contracts";
-import { initClient, type ApiFetcher } from "@sapporta/rest-core";
+import { initClient, type ApiFetcher } from "@agentcontext/rest-core";
 import { z } from "zod";
 import {
   applicationContract as apiContract, AddMemberInput, AddMemberResponse, AgentResponse, AgentsResponse, ApiError, AuditEventResponse,

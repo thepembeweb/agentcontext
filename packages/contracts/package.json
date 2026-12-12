@@ -35,8 +35,8 @@
   },
   "dependencies": {
     "@agentcontext/domain": "workspace:*",
-    "@sapporta/rest-core": "3.52.2",
-    "@sapporta/rest-open-api": "3.52.2",
+    "@agentcontext/rest-core": "workspace:*",
+    "@agentcontext/rest-open-api": "workspace:*",
     "zod": "4.6.7"
   },
   "devDependencies": {

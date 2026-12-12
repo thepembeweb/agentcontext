@@ -40,7 +40,7 @@ export * from "./execution-experience";
 import { KnowledgeAnswerDto } from "./knowledge-assistant";
 import { CreateExecutionInputDto, ExecutionStatusDto, ExecutionFailureCodeDto } from "./execution";
 import { InvestigationReportDto } from "./investigation";
-import { initContract } from "@sapporta/rest-core";
+import { initContract } from "@agentcontext/rest-core";
 import { z } from "zod";
 import { DemoPrincipals } from "@agentcontext/domain";
 import { AgentArchetype, AgentStatus } from "./agent-composition";

@@ -99,7 +99,7 @@ jobs:
           version: 10.26.0
       - uses: actions/setup-node@v4
         with:
-          node-version: 22.19.0
+          node-version: 22.24.0
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       # Keep both workspace lint gates and bound concurrent TypeScript processes on the hosted runner.
@@ -165,7 +165,7 @@ jobs:
           version: 10.26.0
       - uses: actions/setup-node@v4
         with:
-          node-version: 22.19.0
+          node-version: 22.24.0
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: docker compose -f compose.mongodb.yml up -d --wait --wait-timeout 120
@@ -221,7 +221,7 @@ jobs:
           version: 10.26.0
       - uses: actions/setup-node@v4
         with:
-          node-version: 22.19.0
+          node-version: 22.24.0
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm test:secrets:conformance

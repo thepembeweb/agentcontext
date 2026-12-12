@@ -13,7 +13,7 @@
   },
   "dependencies": {
     "@agentcontext/contracts": "workspace:*",
-    "@sapporta/rest-core": "3.52.2",
+    "@agentcontext/rest-core": "workspace:*",
     "zod": "4.6.7"
   },
   "devDependencies": {

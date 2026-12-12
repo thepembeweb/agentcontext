@@ -39,12 +39,14 @@ const allowedDependencies = {
   ],
   "@agentcontext/adapters-openai": ["@agentcontext/application", "@agentcontext/contracts", "@agentcontext/domain", "@agentcontext/ports"],
   "@agentcontext/agent-framework": ["@agentcontext/contracts", "@agentcontext/domain", "@agentcontext/ports"],
-  "@agentcontext/api-client": ["@agentcontext/contracts"],
+  "@agentcontext/api-client": ["@agentcontext/contracts", "@agentcontext/rest-core"],
   "@agentcontext/application": [
     "@agentcontext/domain",
     "@agentcontext/ports"
   ],
-  "@agentcontext/contracts": ["@agentcontext/domain"],
+  "@agentcontext/contracts": ["@agentcontext/domain", "@agentcontext/rest-core", "@agentcontext/rest-open-api"],
+  "@agentcontext/rest-core": [],
+  "@agentcontext/rest-open-api": ["@agentcontext/rest-core"],
   "@agentcontext/demo-runtime": [
     "@agentcontext/adapters-mock",
     "@agentcontext/application",
